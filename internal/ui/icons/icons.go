@@ -66,3 +66,23 @@ var (
 	Start     = icon("start.svg")
 	Stop      = icon("stop.svg")
 )
+
+// The AI chat page's own marks, in the same stroke: the conversation
+// list (Plus starts one, Folder is the scene chip, PanelLeft toggles the
+// list on a narrow window), the composer (Send, Square for 停止, ArrowUp
+// for 回到底部), the message actions (Copy, Refresh for 重新生成, X for
+// 收起/取消) and the draft cards (FileText, ChevronDown, Info).
+var (
+	Plus        = icon("plus.svg")
+	Folder      = icon("folder.svg")
+	PanelLeft   = icon("panel-left.svg")
+	Send        = icon("send.svg")
+	Square      = icon("square.svg")
+	ArrowUp     = icon("arrow-up.svg")
+	Copy        = icon("copy.svg")
+	Refresh     = icon("refresh.svg")
+	ChevronDown = icon("chevron-down.svg")
+	X           = icon("x.svg")
+	FileText    = icon("file-text.svg")
+	Info        = icon("info.svg")
+)

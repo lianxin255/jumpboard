@@ -62,15 +62,21 @@ func TestAIChatImportsDraftsIntoWorkspace(t *testing.T) {
 	if err := tt.Click("发送"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, tt, "the reply and its preview", func() bool {
-		return tt.HasText("两条映射如下") && tt.HasText("待审草稿（2 条）") &&
-			tt.HasText("内网 MySQL") && tt.HasText("导入到当前场景")
+	// Chat first: the reply reads as prose with a card under it; the drafts
+	// wait behind the card's button.
+	waitFor(t, tt, "the reply and its card", func() bool {
+		return tt.HasText("两条映射如下") && tt.HasText("2 条草稿 · 尚未导入") &&
+			tt.HasText("内网 MySQL") && tt.HasText("草稿 2")
 	})
 	if list, _ := a.Store.ListMappings(a.ActiveWorkspace()); len(list) != 0 {
 		t.Fatalf("talking must store nothing: %+v", list)
 	}
 
-	if err := tt.Click("导入到当前场景"); err != nil {
+	if err := tt.Click("审阅草稿"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "the review panel's import", func() bool { return tt.HasText("导入 2 条") })
+	if err := tt.Click("导入 2 条"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -97,10 +103,14 @@ func TestAIChatImportsDraftsIntoWorkspace(t *testing.T) {
 			t.Errorf("「%s」must not start forwarding on its own", m.Name)
 		}
 	}
-	// The preview is gone with its drafts, and the conversation stays.
+	// The card turns into a record of the import, the panel says 应用配置
+	// is still needed, and the conversation stays.
 	tt.Frame()
-	if tt.HasText("待审草稿") {
-		t.Errorf("the preview should leave with its drafts: %v", tt.Texts())
+	if _, pending := tt.Find("导入 2 条"); pending {
+		t.Errorf("the import should leave with its drafts: %v", tt.Texts())
+	}
+	if !tt.HasText("2 条草稿 · 已导入") || !tt.HasText("已写入当前场景，点「应用配置」后才会生效") {
+		t.Errorf("the card should record the import: %v", tt.Texts())
 	}
 	if !tt.HasText("两条映射如下") {
 		t.Errorf("the conversation should keep its turns: %v", tt.Texts())
@@ -136,8 +146,8 @@ func TestAIChatCapsDraftsWithNote(t *testing.T) {
 	if err := tt.Click("发送"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, tt, "five cards and the cap's note", func() bool {
-		return tt.HasText("待审草稿（5 条）") && tt.HasText("仅保留前 5 条")
+	waitFor(t, tt, "five drafts and the cap's note", func() bool {
+		return tt.HasText("5 条草稿 · 尚未导入") && tt.HasText("草稿仅保留前 5 条")
 	})
 	for _, want := range []string{"服务一", "服务五"} {
 		if !tt.HasText(want) {
@@ -180,8 +190,8 @@ func TestAIChatAllDraftsDroppedShowsNote(t *testing.T) {
 	if !tt.HasText("（这条回复只有配置草稿）") {
 		t.Errorf("the bubble should still say the reply held drafts: %v", tt.Texts())
 	}
-	if tt.HasText("待审草稿") || tt.HasText("导入到当前场景") {
-		t.Errorf("no preview should show without usable drafts: %v", tt.Texts())
+	if tt.HasText("审阅草稿") || tt.HasText("草稿 1") {
+		t.Errorf("no card should show without usable drafts: %v", tt.Texts())
 	}
 	if list, _ := a.Store.ListMappings(a.ActiveWorkspace()); len(list) != 0 {
 		t.Fatalf("nothing may be stored: %+v", list)
@@ -270,7 +280,7 @@ func TestAIChatHistoricalDraftBubbleDoesNotUseLatestPreview(t *testing.T) {
 	if err := tt.Click("发送"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, tt, "the second reply's preview", func() bool { return tt.HasText("待审草稿（2 条）") })
+	waitFor(t, tt, "the second reply's card", func() bool { return tt.HasText("2 条草稿 · 尚未导入") })
 	tt.Frame()
 	if tt.HasText("见下方预览") {
 		t.Errorf("a historical bubble must not borrow the latest preview: %v", tt.Texts())
@@ -281,13 +291,14 @@ func TestAIChatHistoricalDraftBubbleDoesNotUseLatestPreview(t *testing.T) {
 	}
 }
 
-// TestAIChatComposerStaysOnScreen holds the composer where it belongs:
-// the conversation scrolls inside its own bounded panel and the field with
-// the send button ride one reserved row under it, so nothing the
-// conversation grows can push them off the bottom of the window — not even
-// at the app's minimum size. The regression this pins: the composer's row
-// was once unwrapped, so the field stretched full width and the send
-// button stacked under it, flush against the window's bottom edge.
+// TestAIChatComposerStaysOnScreen holds the composer where it belongs: the
+// conversation scrolls inside its own bounded area and the composer — the
+// field with its foot row of hint, status and send button — rides one
+// reserved strip under it, so nothing the conversation grows can push them
+// off the bottom of the window, not even at the app's minimum size. The
+// regression this pins: the composer's row was once unwrapped, so the field
+// stretched full width and the send button stacked under it, flush against
+// the window's bottom edge.
 func TestAIChatComposerStaysOnScreen(t *testing.T) {
 	for _, sz := range [][2]int{{1280, 800}, {960, 640}} {
 		w, h := sz[0], sz[1]
@@ -305,8 +316,8 @@ func TestAIChatComposerStaysOnScreen(t *testing.T) {
 		}
 		// The longest page: a reply that carries drafts, so the list has
 		// everything a conversation can pile onto it.
-		waitFor(t, tt, "the reply and its preview", func() bool {
-			return tt.HasText("待审草稿（2 条）") && tt.HasText("导入到当前场景")
+		waitFor(t, tt, "the reply and its card", func() bool {
+			return tt.HasText("2 条草稿 · 尚未导入") && tt.HasText("审阅草稿")
 		})
 		tt.Frame()
 
@@ -327,26 +338,26 @@ func TestAIChatComposerStaysOnScreen(t *testing.T) {
 			// carries about 8 DIPs of padding under it.
 			t.Errorf("%dx%d: the send button is pushed off screen: bottom %.1f > %.1f", w, h, bottom, float32(h)-pad)
 		}
-		// Side by side: the button starts after the field ends and rides
-		// its band, rather than stretching below it.
-		if send.X < in.X+in.W {
-			t.Errorf("%dx%d: the send button should sit beside the field, not under it: field=%+v send=%+v", w, h, in, send)
+		// One composer: the button sits in the foot row under the field,
+		// inside the field's width, not beside it and not past its edge.
+		if send.Y < in.Y+in.H-1 {
+			t.Errorf("%dx%d: the send button should sit under the field, not beside it: field=%+v send=%+v", w, h, in, send)
 		}
-		if send.Y >= in.Y+in.H || send.Y+send.H <= in.Y {
-			t.Errorf("%dx%d: the send button should share the field's band: field=%+v send=%+v", w, h, in, send)
+		if send.X < in.X || send.X+send.W > in.X+in.W+0.5 {
+			t.Errorf("%dx%d: the send button should stay within the composer's width: field=%+v send=%+v", w, h, in, send)
 		}
 		a.Close()
 	}
 }
 
 // TestAIChatComposerHoldsUnderFiveCards pins the page's tallest pile: the
-// cap's own output — five cards and the note that says the cut — with the
-// composer still whole inside the window at both sizes. The geometry this
-// guards: the page once claimed its parent column's full height (Fill)
-// under a window bar that also takes a share, which pushed the field and
-// the send button below the fold at exactly this height while two drafts
-// still fit. The note rides the preview's tail, the end the list follows,
-// so the fold lands on it rather than a screen above.
+// cap's own output — five drafts in the card and the note that says the cut
+// — with the composer still whole inside the window at both sizes. The
+// geometry this guards: the page once claimed its parent column's full
+// height (Fill) under a window bar that also takes a share, which pushed
+// the field and the send button below the fold at exactly this height while
+// two drafts still fit. The note rides the reply's tail, the end the list
+// follows, so the fold lands on it rather than a screen above.
 func TestAIChatComposerHoldsUnderFiveCards(t *testing.T) {
 	for _, sz := range [][2]int{{1280, 800}, {960, 640}} {
 		w, h := sz[0], sz[1]
@@ -363,8 +374,8 @@ func TestAIChatComposerHoldsUnderFiveCards(t *testing.T) {
 		if err := tt.Click("发送"); err != nil {
 			t.Fatal(err)
 		}
-		waitFor(t, tt, "the capped preview", func() bool {
-			return tt.HasText("待审草稿（5 条）") && tt.HasText("仅保留前 5 条")
+		waitFor(t, tt, "the capped card", func() bool {
+			return tt.HasText("5 条草稿 · 尚未导入") && tt.HasText("草稿仅保留前 5 条")
 		})
 		tt.Frame()
 
@@ -389,11 +400,11 @@ func TestAIChatComposerHoldsUnderFiveCards(t *testing.T) {
 		if !ok || note.Y < 0 || note.Y+note.H > float32(h) {
 			t.Errorf("%dx%d: the cap's note must be in view at the tail: %+v ok=%v", w, h, note, ok)
 		}
-		// The list scrolls inside its own panel: the import action, the
+		// The list scrolls inside its own area: the card's button, the
 		// very last thing the reply produced, is on screen too.
-		imp, ok := tt.Find("导入到当前场景")
-		if !ok || imp.Y+imp.H > float32(h) {
-			t.Errorf("%dx%d: the import bar must stay in view at the end: %+v ok=%v", w, h, imp, ok)
+		review, ok := tt.Find("审阅草稿")
+		if !ok || review.Y+review.H > float32(h) {
+			t.Errorf("%dx%d: the card's button must stay in view at the end: %+v ok=%v", w, h, review, ok)
 		}
 		a.Close()
 	}

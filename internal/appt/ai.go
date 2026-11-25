@@ -223,13 +223,23 @@ func (a *App) diagClient() *ai.Client {
 // AIDraft is one proposed mapping and what the model said about it.
 // For an edit, Original is the version the proposal was made against;
 // Conflict is set when that version no longer matches the scene's mapping.
+// ID and TurnID bind it to the reply that proposed it; State is where
+// that reply's set stands (pending, imported or history).
 type AIDraft struct {
+	ID          int64
+	TurnID      int64
+	State       string
 	Mapping     model.Mapping
 	Explanation string
 	Operation   string
 	TargetID    string
 	Original    *model.Mapping
 	Conflict    string
+	// Problems is what the full form still refuses in this draft, by
+	// field: the parts the review panel does not edit (TLS paths, domains,
+	// upstream, proxy address, health checks). Empty when the draft would
+	// save as it stands.
+	Problems map[string]string
 }
 
 // ProbeAI checks the endpoint with one small request.

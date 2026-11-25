@@ -207,8 +207,10 @@ func TestChatKeepsTheErrorInTheState(t *testing.T) {
 		t.Fatal("a dead endpoint must be an error")
 	}
 	turns, _, _, busy, errText, _, drafts := a.AIChatState()
-	if len(turns) != 1 || turns[0].Role != ai.RoleUser {
-		t.Fatalf("the user's message stays: %+v", turns)
+	// The failed reply is a row of its own, saved with its reason, so the
+	// retry the page offers survives a restart.
+	if len(turns) != 2 || turns[0].Role != ai.RoleUser || turns[1].Role != ai.RoleAssistant || turns[1].State != ChatTurnFailed || turns[1].Content != "" {
+		t.Fatalf("the user's message stays, with the failed reply under it: %+v", turns)
 	}
 	if busy {
 		t.Error("the round must end not busy")
@@ -314,14 +316,38 @@ func TestDropChatDraftAndClear(t *testing.T) {
 	if err := a.RunChatSync(chatAsk()); err != nil {
 		t.Fatal(err)
 	}
-	a.DropChatDraft(0)
+	// A pending draft goes by its id; the card it belonged to stays on
+	// its reply and says it was dropped.
 	_, _, _, _, _, _, drafts := a.AIChatState()
+	if len(drafts) != 2 {
+		t.Fatalf("two drafts before the drop: %+v", drafts)
+	}
+	if err := a.DropChatDraftByID(drafts[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	turns, _, _, _, _, _, drafts := a.AIChatState()
 	if len(drafts) != 1 || drafts[0].Mapping.Name != "内网 Redis" {
 		t.Fatalf("after the drop: %+v", drafts)
 	}
-	a.DropChatDraft(99) // out of range is a no-op, not a panic
-	a.ClearChat()
-	turns, _, _, _, _, _, drafts := a.AIChatState()
+	last := turns[len(turns)-1]
+	if last.Card == nil || last.Card.State != ChatDraftPending || len(last.Card.Drafts) != 1 {
+		t.Fatalf("the reply's card must show what is left: %+v", last.Card)
+	}
+	// An id that is not a pending draft is refused, not ignored.
+	if err := a.DropChatDraftByID(99); err == nil {
+		t.Error("dropping a draft that is not pending must be refused")
+	}
+	if err := a.DropChatDraftByID(drafts[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	turns, _, _, _, _, _, drafts = a.AIChatState()
+	if len(drafts) != 0 || turns[len(turns)-1].Card.State != ChatDraftDropped {
+		t.Fatalf("an emptied card says its drafts were dropped: %+v", turns[len(turns)-1].Card)
+	}
+	if err := a.ClearChat(); err != nil {
+		t.Fatal(err)
+	}
+	turns, _, _, _, _, _, drafts = a.AIChatState()
 	if len(turns) != 0 || len(drafts) != 0 {
 		t.Fatalf("after the clear: turns=%d drafts=%d", len(turns), len(drafts))
 	}

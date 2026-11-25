@@ -79,7 +79,7 @@ func TestAIChatCopyAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("清空当前场景对话") || !tt.HasText("其他场景和配置历史不受影响") {
+	if !tt.HasText("清空当前对话") || !tt.HasText("其他对话和配置历史不受影响") {
 		t.Errorf("clearing should explain its scope: %v", tt.Texts())
 	}
 	confirm(t, tt, "清空对话")

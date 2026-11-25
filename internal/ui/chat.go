@@ -1,14 +1,9 @@
-// The AI chat page: the conversation as bubbles over a list that follows
-// the newest message, the drafts a reply proposed as rule cards under
-// it, and the import that turns them into mappings in the current scene.
-// This is the one place a mapping draft is proposed — the mappings
-// page's ✨ entry is a door here, not a panel of its own.
 package ui
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -19,158 +14,93 @@ import (
 	"github.com/lianxin255/jumpboard/internal/ui/icons"
 )
 
-// chatItem is one row of the page's list: a turn, the busy line, the
-// error, or one piece of the preview section. The list is walked by
-// index over a slice built per frame, the way a list of one kind would
-// be; the kinds only differ in how they draw.
-type chatItem struct {
-	kind  int // 0 turn, 1 busy, 2 error, 3 preview head, 4 draft card, 5 import bar, 6 lone note
-	turn  ai.ChatTurn
-	draft appt.AIDraft
-	index int // the draft's place in the waiting list
-	// group is where this turn sits in a run of turns from the same
-	// speaker: 0 alone, 1 first, 2 middle, 3 last. A run reads as one
-	// block — tight spacing inside it, a wider gap between runs — and the
-	// corners facing the block's interior pull in, so consecutive
-	// messages from one speaker stop looking like separate cards.
-	group int
+// The AI chat page is the approved "左边·对话优先" design: the scene's
+// conversations on the left (新对话 at the top of the list), the
+// conversation itself as the page's one subject, read in a column of the
+// design's width, and the composer always in reach at the bottom. Drafts
+// are a card inside the reply that produced them and open into a panel on
+// request (chat_drafts.go), never a second column that squeezes the talk.
+//
+// The design's own breakpoints are in viewport pixels; the page counts
+// its own width (the window less the app rail). Below chatNarrowW the
+// conversation list becomes an overlay behind a header toggle, as the
+// design's 720 rule does, so the talk keeps the whole width.
+const (
+	chatSidebarW    = 232.0
+	chatNarrowW     = 760.0
+	chatReadingW    = 760.0
+	chatBubbleMaxW  = 520.0
+	chatHeadH       = 48.0
+	chatComposerMax = 160.0 // the composer's grown height before it scrolls
+)
+
+// chatTurnView is one row of the list: a stored turn, or the reply being
+// streamed (which the app keeps as a partial until it lands).
+type chatTurnView struct {
+	appt.ChatTurn
+	streaming bool
+	recovered bool
 }
 
-// aiChatPage draws the conversation page.
-//
-// The page is three bands: the header, the conversation's scroll, and the
-// composer. The scroll grows into whatever room is left and the composer
-// keeps its natural height — the conversation can never push the field or
-// the send button off the bottom of the window, not even at the app's
-// minimum size, because it scrolls inside its own bounded panel instead of
-// making the page taller.
+// aiChatPage draws the chat-first layout.
 func (v *View) aiChatPage(c *ui.Context, t Tokens) {
 	a := v.App
-	turns, partial, streaming, busy, errText, note, drafts := a.AIChatState()
-	// A pending edit is valid only for the scene and mapping version it
-	// was proposed against. Compute that before drawing the cards so a
-	// changed or deleted target is visibly blocked, never a silent write.
-	for i := range drafts {
-		if drafts[i].Operation != "update" || drafts[i].Original == nil {
-			continue
-		}
-		current, err := a.Store.GetMapping(drafts[i].TargetID)
-		if err != nil {
-			drafts[i].Conflict = "原规则已不存在，请重新生成草稿，避免覆盖你的改动。"
-			continue
-		}
-		if current.UpdatedAt != drafts[i].Original.UpdatedAt {
-			drafts[i].Conflict = "原规则已在对话后被修改，请重新生成草稿，避免覆盖你的改动。"
-		}
+	if !a.AIReady() {
+		v.chatNotReady(c, t)
+		return
 	}
-
-	// Grow, not Fill: the page shares a column with the window bar above
-	// it, and a Fill page claims the column's whole height — which puts
-	// the page's own bottom, and the composer riding it, below the
-	// window's edge no matter how the conversation inside is laid out.
-	// Grow takes the room the bar leaves, so the page's bottom is the
-	// window's.
-	ui.Column(c).Grow(1).MinWidth(0).Padding(PagePadY, PagePadX).Gap(12).Children(func() {
-		// The window bar carries the page's name and its 清空对话 action,
-		// so the conversation starts with itself.
-
-		// Without an endpoint and a model the page is a door that leads
-		// to the settings, not a chat that would fail on every send.
-		if !a.AIReady() {
-			v.chatNotReady(c, t)
-			return
-		}
-
-		// The plan's two columns: the conversation on the left, the
-		// drafts a reply proposed on the right, so what the model said and
-		// what it proposes to write are read side by side — the drafts no
-		// longer scroll away under later turns. The right column shows
-		// only while there is something to review; the conversation takes
-		// the room back when there is not. A narrow window keeps the one
-		// column the page has always had, the preview riding the list.
-		w, _ := c.Size()
-		if len(drafts) == 0 || w < chatTwoColumnW {
-			v.chatList(c, t, turns, partial, streaming, busy, errText, note, drafts)
-			v.chatComposer(c, t, busy)
-			return
-		}
-
-		// Stretch: both columns take the page's whole height, so the
-		// conversation's panel and the draft column end on the same line
-		// — the composer rides the bottom of the page, not the middle.
-		ui.Row(c).Grow(1).MinWidth(0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-			// The conversation's column carries the panel and the composer;
-			// the panel grows into the room the composer leaves, which is
-			// what keeps the scroll bounded and the field on screen.
-			ui.Column(c).Grow(1).MinWidth(0).Gap(12).Children(func() {
-				v.chatList(c, t, turns, partial, streaming, busy, errText, note, nil)
-				v.chatComposer(c, t, busy)
+	view := a.AIChatView()
+	v.chatMarkConflicts(&view)
+	w, h := c.Size()
+	narrow := w-SidebarW < chatNarrowW
+	// The page's height is set from the window, not left to grow: the
+	// content column around a page only receives its height by stretch,
+	// and a page root that asks to fill measures to its content there
+	// (mygo v0.10.0, isolated in a bare tester) — so the message area
+	// would never give room up, and the composer fell out of the window
+	// once a reply was longer than the space left.
+	pageH := h - headerHeight
+	// Escape closes what this page opened, innermost first: the
+	// conversation overlay, then the review panel, then the context note.
+	// A window-level handler: the overlays are plain absolute elements,
+	// so nothing around the focus takes the key for them.
+	if v.chatSidebarOpen || v.chatReviewOpen || v.chatCtxOpen {
+		c.OnWindowShortcut(0, ui.KeyEscape, func() {
+			switch {
+			case v.chatSidebarOpen:
+				v.chatSidebarOpen = false
+			case v.chatReviewOpen:
+				v.chatReviewOpen = false
+			default:
+				v.chatCtxOpen = false
+			}
+		})
+	}
+	ui.Row(c).FillWidth().Height(pageH).AlignItems(ui.Stretch).Children(func() {
+		if narrow {
+			if v.chatSidebarOpen {
+				v.chatSidebarOverlay(c, t, view)
+			}
+		} else {
+			ui.Box(c).Width(chatSidebarW).Shrink(0).Children(func() {
+				v.chatSidebarBody(c, t, view, false)
 			})
-			v.chatDraftColumn(c, t, drafts, note, busy)
+		}
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+			v.chatHead(c, t, view, narrow)
+			if v.chatCtxOpen {
+				v.chatCtxPanel(c, t, view)
+			}
+			v.chatMsgs(c, t, view)
+			v.chatComposer(c, t, view)
 		})
 	})
-}
-
-// chatTwoColumnW is the window width from which the chat page splits into
-// the conversation and the draft column. Below it the two would each be
-// too narrow to read an address on, so the preview stays in the list.
-const chatTwoColumnW = float32(1120)
-
-// chatDraftColumn is the right column: the drafts waiting for a decision,
-// their head, and the one import that writes them into the current scene.
-// It scrolls on its own, so a five-card reply never pushes the import out
-// of reach — the fix the in-list preview needed and never had.
-func (v *View) chatDraftColumn(c *ui.Context, t Tokens, drafts []appt.AIDraft, note string, busy bool) {
-	blocked := false
-	for _, draft := range drafts {
-		if draft.Conflict != "" {
-			blocked = true
-			break
-		}
+	// The elapsed line under the composer counts the seconds of a reply
+	// in flight; the stream redraws on its fragments, this keeps the
+	// count honest between them.
+	if view.Busy {
+		c.After(time.Second)
 	}
-	ui.Column(c).Width(360).Shrink(0).Gap(10).Children(func() {
-		panelShell(c, t).Grow(1).MinHeight(200).Children(func() {
-			ui.Column(c).Fill().Children(func() {
-				// The column's head says what the cards are and what they
-				// are not: the same words the in-list preview carries, in
-				// the one place this column has for them.
-				ui.Column(c).Gap(2).Padding(12, 14).
-					BorderWidth(0, 0, 1, 0).BorderColor(t.Hair).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Textf(c, "待审草稿（%d 条）", len(drafts)).FontSize(BodySize).Bold().TextColor(t.FG)
-					})
-					ui.Text(c, "审阅、修改或丢弃，再导入当前场景").
-						FontSize(CaptionSize).TextColor(t.Muted)
-				})
-				ui.Scroll(c).Grow(1).Children(func() {
-					ui.Column(c).Gap(8).Padding(10).Children(func() {
-						for i, d := range drafts {
-							v.chatDraftCard(c, t, d, i, busy)
-						}
-					})
-				})
-				// The foot: the note the reply carried, and the one import.
-				ui.Column(c).Gap(6).Padding(10, 12).
-					BorderWidth(1, 0, 0, 0).BorderColor(t.Hair).Children(func() {
-					if note != "" {
-						ui.Text(c, note).FontSize(CaptionSize).TextColor(t.Muted).Wrap().Pretty()
-					}
-					ui.Textf(c, "导入到当前场景「%s」", v.App.ActiveWorkspaceName()).
-						FontSize(CaptionSize).TextColor(t.Muted)
-					if ui.PrimaryButton(c, "导入到当前场景").Disabled(busy || blocked).FillWidth().
-						Tooltip("把上面的草稿写入当前场景，走与手动新建相同的校验；之后点「应用配置」生效").Clicked() {
-						n := len(drafts)
-						v.App.Ask(&appt.Confirm{
-							Title: "导入映射",
-							Body:  "把 " + strconv.Itoa(n) + " 条草稿写入当前场景，端口冲突会整批拒绝。导入后点「应用配置」才会生效。",
-							Label: "导入",
-							Run:   v.App.ImportChatDrafts,
-						})
-					}
-				})
-			})
-		})
-	})
 }
 
 // chatNotReady is the page a user without AI configured lands on: what
@@ -192,285 +122,692 @@ func (v *View) chatNotReady(c *ui.Context, t Tokens) {
 	})
 }
 
-// chatList draws the conversation. The list follows its end while the
-// newest message arrives and lets go when the user scrolls up, the
-// toolkit's own chat shape; the busy line, an error, and the preview
-// section ride as items so everything the conversation produced stays
-// in one scroll.
-func (v *View) chatList(c *ui.Context, t Tokens, turns []ai.ChatTurn, partial string,
-	streaming, busy bool, errText, note string, drafts []appt.AIDraft) {
-	items := make([]chatItem, 0, len(turns)+len(drafts)+3)
-	for _, turn := range turns {
-		items = append(items, chatItem{kind: 0, turn: turn})
-	}
-	// Mark the runs: consecutive turns from the same speaker are one
-	// block, and the first/last of a run get the outer corners.
-	for i := range items {
-		if items[i].kind != 0 {
-			continue
-		}
-		samePrev := i > 0 && items[i-1].kind == 0 && items[i-1].turn.Role == items[i].turn.Role
-		sameNext := i+1 < len(items) && items[i+1].kind == 0 && items[i+1].turn.Role == items[i].turn.Role
-		switch {
-		case samePrev && sameNext:
-			items[i].group = 2
-		case samePrev:
-			items[i].group = 3
-		case sameNext:
-			items[i].group = 1
-		}
-	}
-	if busy && partial == "" {
-		items = append(items, chatItem{kind: 1})
-	}
-	if partial != "" {
-		items = append(items, chatItem{kind: 0, turn: ai.ChatTurn{Role: ai.RoleAssistant, Content: partial}})
-	}
-	if errText != "" {
-		items = append(items, chatItem{kind: 2})
-	}
-	if len(drafts) > 0 {
-		items = append(items, chatItem{kind: 3})
-		for i, d := range drafts {
-			items = append(items, chatItem{kind: 4, draft: d, index: i})
-		}
-		items = append(items, chatItem{kind: 5})
-	} else if note != "" {
-		// A reply whose every draft was dropped leaves only its note; it
-		// rides the list as its own line rather than inside a preview
-		// head that would have nothing under it.
-		items = append(items, chatItem{kind: 6})
-	}
+// chatReset clears what belongs to the conversation on screen: the
+// composer's buffer and the edit in progress. Called whenever the
+// conversation changes, so a draft typed for one never lands in another.
+func (v *View) chatReset() {
+	v.chatInput = ""
+	v.chatEditing = 0
+}
 
-	v.chatListState.Key = func(i int) any {
-		switch items[i].kind {
-		case 0:
-			// Turns only append, and the partial reply grows in place of
-			// the busy line, so index- keyed rows keep their state.
-			return strconv.Itoa(i)
-		case 3:
-			return "preview-head"
-		case 4:
-			return "draft-" + strconv.Itoa(items[i].index)
-		case 5:
-			return "import-bar"
-		default:
-			return "chat-" + strconv.Itoa(items[i].kind)
+// chatSidebarOverlay is the conversation list on a narrow page: the same
+// body over the talk behind a scrim, closed by the scrim, its own button,
+// or choosing a conversation. It floats above the main column only.
+func (v *View) chatSidebarOverlay(c *ui.Context, t Tokens, view appt.ChatView) {
+	if ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+		Background(ui.RGBA(0, 0, 0, 0.32)).Clicked() {
+		v.chatSidebarOpen = false
+	}
+	ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(chatSidebarW).
+		Background(t.Surface).Shadow(8, 0, 24, 0, t.Shadow).
+		Children(func() {
+			v.chatSidebarBody(c, t, view, true)
+		})
+}
+
+// chatSidebarBody is the conversation list: the title, 新对话, the scene
+// chip, the scene's conversations newest first, and the note that says
+// where the history lives. Conversations belong to the scene; switching
+// scenes is the rail's own control, and this list follows.
+func (v *View) chatSidebarBody(c *ui.Context, t Tokens, view appt.ChatView, narrow bool) {
+	a := v.App
+	mappings, _, _, _, _, _, _, _ := a.Snapshot()
+	ui.Column(c).Fill().Padding(12, 10).Gap(10).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 6).Children(func() {
+			ui.Text(c, "AI 助手").FontSize(HeadSize).Bold().TextColor(t.FG)
+			ui.Spacer(c)
+			if narrow && IconButton(c, t, icons.X, t.Muted, false).Label("收起对话列表").Clicked() {
+				v.chatSidebarOpen = false
+			}
+		})
+		// 新对话 is the list's own row, not a bar above it: the rail's nav
+		// rows are the shape — glyph and word on one line, the hover fill
+		// the conversations below take — so the action reads as the first
+		// row of the list rather than as a floating label over it.
+		newRow := ui.ButtonBase(c).FillWidth().Radius(RadiusButton).Padding(6, 9).
+			Label("新建对话").Border(1, ui.Transparent)
+		if newRow.Hovered() {
+			newRow.Background(t.Surface2)
+		}
+		newRow.Children(func() {
+			ui.Row(c).FillWidth().Justify(ui.Start).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.Plus).Size(13, 13).TextColor(t.Meta)
+				ui.Text(c, "新对话").FontSize(NoteSize).TextColor(t.FG2).Ellipsis("…")
+			})
+		})
+		if newRow.Clicked() {
+			v.chatReset()
+			a.NewChatSession()
+			v.chatSidebarOpen = false
+			v.chatFocus = true
+		}
+		// The scene is a caption, not a second box: the rail already owns
+		// switching scenes, so this only names where the conversations live.
+		// The count of rules is the one number worth a line.
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(2, 10).Children(func() {
+			ui.Icon(c, icons.Folder).Size(13, 13).TextColor(t.Meta)
+			ui.Column(c).Gap(0).MinWidth(0).Children(func() {
+				ui.Textf(c, "场景「%s」· %d 条规则", a.ActiveWorkspaceName(), len(mappings)).
+					FontSize(CaptionSize).TextColor(t.Muted).Ellipsis("…")
+			})
+		})
+		ui.Text(c, "最近").FontSize(CaptionSize).TextColor(t.Meta).Padding(8, 10, 2, 10)
+		if len(view.Sessions) == 0 {
+			ui.Text(c, "还没有对话，从右侧开始提问。").FontSize(NoteSize).TextColor(t.Muted).Wrap().Padding(0, 10)
+		}
+		for _, s := range view.Sessions {
+			v.chatSessionRow(c, t, s, s.ID == view.Current)
+		}
+		ui.Spacer(c)
+		ui.Text(c, "历史按场景隔离，仅保存在本机").FontSize(CaptionSize).TextColor(t.Meta).Wrap()
+	})
+}
+
+// chatSessionRow is one conversation in the list, drawn like the sidebar's
+// own nav rows: the title at body size, the current one in the accent's
+// quiet wash, and when it was last spoken in underneath.
+func (v *View) chatSessionRow(c *ui.Context, t Tokens, s appt.ChatSession, on bool) {
+	a := v.App
+	title := s.Title
+	if title == "" {
+		title = "新对话"
+	}
+	row := ui.ButtonBase(c).FillWidth().Radius(RadiusButton).Padding(6, 9).
+		Label("对话："+title).Border(1, ui.Transparent)
+	switch {
+	case on:
+		row.Background(t.AccentSoft).BorderColor(t.AccentLine)
+	case row.Hovered():
+		row.Background(t.Surface2)
+	}
+	row.Children(func() {
+		ui.Column(c).Gap(2).MinWidth(0).Children(func() {
+			text := ui.Text(c, title).FontSize(BodySize).Ellipsis("…").SingleLine()
+			if on {
+				text.FontWeight(500).TextColor(t.Accent)
+			} else {
+				text.TextColor(t.FG2)
+			}
+			ui.Text(c, chatAgo(s.UpdatedAt)).FontSize(CaptionSize).TextColor(t.Meta)
+		})
+	})
+	if row.Clicked() {
+		a.SelectChatSession(s.ID)
+		v.chatReset()
+		v.chatSidebarOpen = false
+		v.chatFocus = true
+	}
+}
+
+// chatAgo is the list's caption for a conversation: 刚刚, minutes ago,
+// or the clock time for one from today.
+func chatAgo(at int64) string {
+	if at == 0 {
+		return ""
+	}
+	then := time.UnixMilli(at)
+	d := time.Since(then)
+	switch {
+	case d < time.Minute:
+		return "刚刚"
+	case d < time.Hour:
+		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+	case then.Year() == time.Now().Year() && then.YearDay() == time.Now().YearDay():
+		return then.Format("15:04")
+	default:
+		return then.Format("1月2日")
+	}
+}
+
+// chatHead is the conversation's title bar: on a narrow page the toggle
+// that opens the list, the title, and the toggle that says what the
+// request carries.
+func (v *View) chatHead(c *ui.Context, t Tokens, view appt.ChatView, narrow bool) {
+	title := "新对话"
+	for _, s := range view.Sessions {
+		if s.ID == view.Current && s.Title != "" {
+			title = s.Title
 		}
 	}
-	v.chatListState.FollowEnd = true
-	v.chatListState.FollowAnimation = &ui.Smooth
-
-	// The panel grows into the room the header and the composer leave —
-	// Grow, not Fill: a Fill panel claims the page's whole height and then
-	// bargains it back from its siblings, which is how a long conversation
-	// once pushed the composer flush against the window's edge. The floor
-	// keeps the scroll itself usable in a window at its shortest.
-	panelShell(c, t).Grow(1).MinHeight(160).Children(func() {
-		ui.Column(c).Fill().Children(func() {
-			// The panel's own heading, the plan's: it says what the column
-			// is and what the assistant will not do — draft, never write.
-			ui.Column(c).Gap(2).Padding(12, 16).
-				BorderWidth(0, 0, 1, 0).BorderColor(t.Hair).Children(func() {
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "对话").FontSize(BodySize).Bold().TextColor(t.FG)
-					ui.Spacer(c)
-					if len(turns) > 0 {
-						if ui.Button(c, "清空对话").Disabled(busy).Height(ControlHeight).
-							Tooltip("只清当前场景对话和待审草稿，已保存映射不受影响").Clicked() {
-							v.App.Ask(&appt.Confirm{
-								Title: "清空当前场景对话",
-								Body:  "仅清除「" + v.App.ActiveWorkspaceName() + "」的对话和待审草稿，已保存的映射、其他场景和配置历史不受影响。",
-								Label: "清空对话",
-								Run: func() error {
-									v.App.ClearChat()
-									return nil
-								},
-							})
-						}
-					}
+	ui.Row(c).FillWidth().Height(chatHeadH).Shrink(0).AlignItems(ui.Center).Gap(8).
+		Padding(6, 12, 6, 16).BorderWidth(0, 0, 1, 0).BorderColor(t.Hair).Children(func() {
+		if narrow && IconButton(c, t, icons.PanelLeft, t.FG2, false).Label("展开对话列表").Clicked() {
+			v.chatSidebarOpen = true
+		}
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+			ui.Text(c, title).FontSize(BodySize).Bold().TextColor(t.FG).Ellipsis("…")
+		})
+		// The 草稿 button counts what waits and opens the review panel. The
+		// header chips wear the filter chips' own pair: quiet when off, the
+		// accent's ink on its tint when on.
+		drafts := fmt.Sprintf("草稿 %d", len(view.Drafts))
+		if len(view.Drafts) == 0 {
+			drafts = "草稿"
+		}
+		reviewOn := v.chatReviewOpen && v.chatReviewTurn == 0
+		review := chipStyle(ui.ButtonBase(c).Radius(RadiusChip).Padding(5, 8).Label("查看待审草稿"), t, reviewOn)
+		review.Children(func() {
+			ink := ui.Text(c, drafts).FontSize(CaptionSize)
+			if reviewOn {
+				ink.Bold().TextColor(t.Accent)
+			} else {
+				ink.TextColor(t.FG2)
+			}
+		})
+		if review.Clicked() {
+			v.chatReviewSet(0)
+		}
+		// The context entry is short — what the request carries is the panel's
+		// to say — so the title keeps the row. The full sentence lives in the
+		// tooltip until the panel is open.
+		toggle := chipStyle(ui.ButtonBase(c).Radius(RadiusChip).Padding(5, 8).Label("查看发送给模型的内容"), t, v.chatCtxOpen).
+			Tooltip("本次使用：最近对话 + 当前场景映射摘要")
+		toggle.Children(func() {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "上下文").FontSize(CaptionSize)
+				ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(t.Meta)
+			})
+		})
+		if toggle.Clicked() {
+			v.chatCtxOpen = !v.chatCtxOpen
+		}
+		// Clearing stays available for the conversation on screen: the
+		// design has no button for it, but the behavior existed before
+		// and a conversation is only cleared after this confirmation. It is
+		// the row's least-visited action, so it sits as a caption-sized
+		// quiet link, not a third chip.
+		if len(view.Turns) > 0 || len(view.Drafts) > 0 {
+			clear := chatAct(c, t, "清空", "清空对话", "只清当前对话和它的待审草稿，已保存映射不受影响").
+				TextColor(t.Muted).Padding(4, 4)
+			if view.Busy {
+				clear = ui.Text(c, "清空").FontSize(CaptionSize).TextColor(t.Meta).Label("清空对话").
+					Padding(4, 4)
+			}
+			if clear.Clicked() {
+				v.App.Ask(&appt.Confirm{
+					Title: "清空当前对话",
+					Body:  fmt.Sprintf("仅清除「%s」的对话和待审草稿，已保存的映射、其他对话和配置历史不受影响。", title),
+					Label: "清空对话",
+					Run:   v.App.ClearChat,
 				})
-				ui.Textf(c, "当前场景「%s」 · 本地保存最近 50 轮 · 发送最近 %d 轮", v.App.ActiveWorkspaceName(), v.App.AIChatTurns()).
-					FontSize(CaptionSize).TextColor(t.Muted)
+			}
+		}
+	})
+}
+
+// chatCtxPanel says exactly what a request carries — the current
+// conversation's recent turns, the scene's redacted mapping summary and
+// the system prompt — and what it does not: other conversations, the
+// fields the summary leaves out, and anything written before an import.
+func (v *View) chatCtxPanel(c *ui.Context, t Tokens, view appt.ChatView) {
+	a := v.App
+	row := func(name, text string) {
+		ui.Row(c).FillWidth().Gap(12).Children(func() {
+			ui.Box(c).Width(96).Shrink(0).Children(func() {
+				ui.Text(c, name).FontSize(CaptionSize).TextColor(t.Muted)
 			})
-			ui.List(c, &v.chatListState, len(items), func(i int) {
-				v.chatRow(c, t, items[i], errText, note, drafts, busy, streaming, partial)
-			}).Grow(1).Padding(14, 16).Gap(12).Justify(ui.End).Children(func() {
-				if len(items) == 0 {
-					ui.Text(c, "说说你想转发的服务，比如：把内网 MySQL 和 Redis 分别暴露到 9000/9001").
-						FontSize(NoteSize).TextColor(t.Muted).Margin(ui.Auto)
-				}
+			ui.Column(c).MinWidth(0).Children(func() {
+				ui.Text(c, text).FontSize(NoteSize).TextColor(t.FG2).Wrap()
 			})
+		})
+	}
+	ui.Column(c).FillWidth().Shrink(0).Padding(10, 16).Gap(6).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Hair).Children(func() {
+		// The numbers and the field list are what the request really carries
+		// (see the app's ChatContext* and mappingSummaries): nothing here may
+		// promise less or more than that.
+		row("最近对话", fmt.Sprintf("当前对话的最近 %d 轮，每轮最多 8000 字；其他对话不发送", a.ChatContextTurns()))
+		scene := "场景里还没有规则，本次不发送映射摘要"
+		if a.ChatContextHasSummary() {
+			scene = "「" + a.ActiveWorkspaceName() + "」的映射摘要：id、分组、启用状态、协议、监听端口、域名、路径、上游地址和代理模式，供模型识别可修改的规则"
+		}
+		row("当前场景", scene)
+		row("规则脱敏", "摘要不含自定义 Headers、完整代理地址和 TLS 路径")
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
+			ui.Icon(c, icons.Info).Size(12, 12).TextColor(t.Accent)
+			ui.Text(c, "以上内容和系统提示会发送到你配置的 AI 接口；草稿只在你点「导入」时才写入规则。").
+				FontSize(CaptionSize).TextColor(t.Muted).Wrap()
 		})
 	})
 }
 
-// chatRow draws one item of the conversation's list. The partial reply
-// rides the list as the last assistant turn (see chatList), so streaming
-// says whether that turn is still on its way.
-func (v *View) chatRow(c *ui.Context, t Tokens, it chatItem, errText, note string, drafts []appt.AIDraft, busy, streaming bool, partial string) {
-	switch it.kind {
-	case 0:
-		if it.turn.Role == ai.RoleUser {
-			ui.Row(c).Children(func() {
-				ui.Spacer(c)
-				// A run of questions reads as one block: the gap inside it
-				// is tight, and the corner facing the run's interior pulls
-				// in, so two messages in a row stop looking like two cards.
-				gap := float32(12)
-				if it.group != 0 {
-					gap = 4
-				}
-				ui.Column(c).Gap(gap).AlignItems(ui.End).Children(func() {
-					ui.Text(c, it.turn.Content).Selectable().Padding(8, 12).
-						Radius(userBubbleRadius(it.group)).
-						Background(t.Accent.Alpha(0.10)).TextColor(t.FG).MaxWidth(520)
-					if ui.Text(c, "复制").FontSize(CaptionSize).TextColor(t.Muted).
-						Label("复制问题").Tooltip("复制这条原问题").Clicked() {
-						_ = v.App.CopyText(it.turn.Content)
-					}
-				})
-			})
+// hasDraftConflicts reports whether the batch contains a stale edit.
+// chatMsgs is the conversation: the turns in a list that follows its end
+// while the newest arrives and lets go when the user scrolls up, with
+// the way back down floating over it. The empty conversation offers two
+// starting questions, as the design does.
+func (v *View) chatMsgs(c *ui.Context, t Tokens, view appt.ChatView) {
+	rows := make([]chatTurnView, 0, len(view.Turns)+1)
+	for _, turn := range view.Turns {
+		rows = append(rows, chatTurnView{ChatTurn: turn})
+	}
+	streaming := view.Busy && view.Partial != ""
+	if streaming {
+		rows = append(rows, chatTurnView{ChatTurn: appt.ChatTurn{Role: ai.RoleAssistant, Content: view.Partial}, streaming: true})
+	}
+	// Drafts left over from a version before conversations existed hang at
+	// the end of the conversation, apart from any reply.
+	recovered := len(view.Recovered) > 0
+	if recovered && !streaming {
+		rows = append(rows, chatTurnView{ChatTurn: appt.ChatTurn{ID: -1, Role: ai.RoleAssistant}, recovered: true})
+	}
+	// Clip keeps the box shrinkable: without it the box's least height is
+	// its content's, and a long reply pushes the composer off screen.
+	ui.Box(c).Grow(1).MinHeight(120).Clip().Children(func() {
+		// The review panel floats inside this box: over the messages,
+		// never over the composer under it.
+		if v.chatReviewOpen {
+			v.chatReview(c, t, view)
+		}
+		if len(rows) == 0 && !view.Busy {
+			v.chatEmpty(c, t)
 			return
 		}
-		ui.Column(c).MaxWidth(760).Gap(6).Children(func() {
-			// The mygo chat shape: the reply on its way renders with
-			// markdown.Stream, which paces what arrived and completes
-			// half-written syntax; a finished turn with markdown.View,
-			// whose parse carries on.
-			if streaming && it.turn.Content == partial {
-				markdown.Stream(c, ai.WithoutDraftBlocks(it.turn.Content), &markdown.Options{})
-			} else {
-				markdown.View(c, ai.WithoutDraftBlocks(it.turn.Content), &markdown.Options{})
+		v.chatListState.Key = func(i int) any {
+			switch {
+			case rows[i].recovered:
+				return "recovered"
+			case rows[i].streaming:
+				return "streaming"
 			}
-			if it.turn.Content != "" && ai.WithoutDraftBlocks(it.turn.Content) == "" {
-				// This text belongs to its own historical turn. Never point at
-				// the global waiting list, which may belong to a later reply.
-				ui.Text(c, "（这条回复只有配置草稿）").FontSize(CaptionSize).TextColor(t.Muted)
-			}
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-				if ui.Text(c, "复制").FontSize(CaptionSize).TextColor(t.Muted).
-					Label("复制回复").Tooltip("只复制可读正文，不包含草稿 JSON").Clicked() {
-					_ = v.App.CopyText(ai.WithoutDraftBlocks(it.turn.Content))
-				}
-			})
-		})
-	case 1:
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Spinner(c).Label("回复中")
-			ui.Text(c, "正在回复…").FontSize(NoteSize).TextColor(t.Muted)
-		})
-	case 2:
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, errText).FontSize(NoteSize).TextColor(t.Danger).Selectable().Wrap().Pretty().Grow(1)
-			if ui.Button(c, "重试").Disabled(busy).Height(ControlHeight).
-				Tooltip("用原问题重试，不重复添加用户消息").Clicked() {
-				v.App.RetryChat()
-			}
-		})
-	case 3:
-		// The preview's head carries the workbench's own mark, so what
-		// follows reads as rules waiting for a decision rather than as
-		// more chat text.
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).MaxWidth(760).Children(func() {
-				ui.Box(c).Size(28, 28).Radius(RadiusButton).
-					Background(t.Accent.Alpha(0.14)).Border(1, t.Accent.Alpha(0.28)).Children(func() {
-					ui.Column(c).Fill().Center().Children(func() {
-						ui.Icon(c, icons.Connector).Size(18, 11).TextColor(t.Accent)
+			return rows[i].ID
+		}
+		v.chatListState.FollowEnd = true
+		v.chatListState.FollowAnimation = &ui.Smooth
+		ui.List(c, &v.chatListState, len(rows), func(i int) {
+			ui.Box(c).FillWidth().Children(func() {
+				ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+					ui.Column(c).FillWidth().MaxWidth(chatReadingW).Padding(0, 24).Children(func() {
+						if rows[i].recovered {
+							v.chatRecoveredCard(c, t, view)
+							return
+						}
+						v.chatRow(c, t, view, rows[i])
 					})
 				})
-				ui.Column(c).Gap(2).Grow(1).Children(func() {
-					ui.Textf(c, "待审草稿（%d 条）", len(drafts)).FontSize(NoteSize).Bold().TextColor(t.FG)
-					ui.Text(c, "AI 按描述生成的转发规则：丢弃不要的，把单条填进表单改，或整批导入当前场景").
-						FontSize(CaptionSize).TextColor(t.Muted).Wrap()
-				})
 			})
-			ui.Text(c, "草稿不会自动生效；确认导入后仍需点「应用配置」").FontSize(CaptionSize).TextColor(t.Muted)
-		})
-	case 4:
-		v.chatDraftCard(c, t, it.draft, it.index, busy)
-	case 5:
-		v.chatImportBar(c, t, drafts, note, busy)
-	case 6:
-		// The reply's note with no preview to carry it: what was dropped,
-		// or what the cap cut, said on the line the cards would have led.
-		ui.Text(c, note).FontSize(CaptionSize).TextColor(t.Muted).Wrap().Pretty().MaxWidth(760)
-	}
-}
-
-// chatDraftCard draws one proposed mapping as the rule it would become,
-// in the workbench's own shape rather than a line of text: the name with
-// the protocol's badge and the two actions on the head row, then the
-// forwarding relation the table's rows carry — a mono 监听 chip, the
-// connector mark, the upstream — with the model's explanation as the
-// secondary line under it. 丢弃 removes just this card; 填入表单 opens
-// the ordinary form prefilled, the escape hatch for a draft that wants
-// editing rather than importing. The actions ride the head row instead
-// of a row of their own: the preview must fit a small window's scroll
-// without pushing the composer off screen.
-func (v *View) chatDraftCard(c *ui.Context, t Tokens, d appt.AIDraft, i int, busy bool) {
-	a := v.App
-	m := d.Mapping
-	listen, defaultPort := localListenLabel(m)
-	draftCardShell(c, t).MaxWidth(760).Children(func() {
-		// The rule's head: its name, the protocol's classification patch
-		// — the same badge the table's proto column draws — and the two
-		// decisions a draft waits for, on the right.
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, m.Name).FontSize(BodySize).Bold().TextColor(t.FG).SingleLine().Shrink(1)
-			if d.Operation == "update" {
-				ui.Text(c, "修改").FontSize(CaptionSize).TextColor(t.Accent).Shrink(0).
-					Padding(2, 5).Radius(RadiusChip).Background(t.AccentSoft)
-			} else {
-				ui.Text(c, "新增").FontSize(CaptionSize).TextColor(t.Success).Shrink(0).
-					Padding(2, 5).Radius(RadiusChip).Background(t.SuccessSoft)
+		}).Grow(1).Padding(PagePadY, 0, PageGap, 0)
+		if !v.chatListState.AtEnd() {
+			if ui.Button(c, "回到底部").Label("回到底部").Absolute().Right(24).Bottom(12).Clicked() {
+				v.chatListState.ScrollToEnd()
 			}
-			v.protoCell(c, t, m)
-			ui.Spacer(c)
-			if DangerQuietButton(c, t, "丢弃").FontSize(CaptionSize).
-				Label("丢弃草稿 " + m.Name).Clicked() {
-				a.DropChatDraft(i)
-			}
-			if ui.Button(c, "填入表单").FontSize(CaptionSize).Disabled(d.Conflict != "").
-				Label("填入表单 " + m.Name).
-				Tooltip("把这条草稿填进映射表单，逐项修改后保存").Clicked() {
-				a.DropChatDraft(i)
-				a.OpenDraftForm(d)
-				a.Info("草稿已填入表单，确认后保存")
-			}
-		})
-		if d.Conflict != "" {
-			ui.Text(c, d.Conflict).FontSize(CaptionSize).TextColor(t.Danger).Wrap().Pretty()
-		}
-		// The forwarding relation: 监听 :端口 on the left, the upstream on
-		// the right, the connector mark and its arrow between — the row
-		// this draft would join, drawn before it exists.
-		if d.Operation == "update" && d.Original != nil {
-			v.chatDraftDiff(c, t, d)
-		} else {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, listen).Font(FontMono).FontSize(NoteSize).
-					TextColor(t.FG).Padding(2, 8).Radius(RadiusChip).
-					Background(t.Chip).Border(1, t.Border).Tooltip("生效后在本机监听的地址")
-				if defaultPort {
-					ui.Text(c, "（默认）").FontSize(CaptionSize).TextColor(t.Meta).NoWrap().
-						Tooltip("监听端口留空时，Web 规则用默认端口：HTTP 80，HTTPS 443")
-				}
-				ui.Icon(c, icons.Connector).Size(20, 12).TextColor(t.Meta).
-					Label("转发-" + m.Name).Tooltip("本地端口转发到上游")
-				ui.Text(c, "→").FontSize(NoteSize).TextColor(t.Meta)
-				ui.Textf(c, "%s:%d", m.UpstreamHost, m.UpstreamPort).Font(FontMono).
-					FontSize(NoteSize).TextColor(t.FG2).SingleLine().Tooltip("上游目标")
-			})
-		}
-		if d.Explanation != "" {
-			ui.Text(c, d.Explanation).FontSize(CaptionSize).TextColor(t.Muted).Wrap().Pretty()
-		}
-		if m.ExtraDirectives != "" {
-			ui.Text(c, m.ExtraDirectives).Font(FontMono).FontSize(CaptionSize).TextColor(t.Muted)
 		}
 	})
+}
+
+// chatEmpty is the conversation before its first question: a heading, one
+// line of what to do, and the starting questions as one tidy column of
+// same-width buttons, so nothing steps down the middle.
+func (v *View) chatEmpty(c *ui.Context, t Tokens) {
+	ui.Column(c).Fill().Center().Gap(14).Padding(40, 24).Children(func() {
+		ui.Text(c, "开始新的对话").FontSize(HeadSize).Bold().TextColor(t.FG)
+		ui.Text(c, "描述要转发的服务，AI 会给出映射草稿，审阅后再导入当前场景。").
+			FontSize(BodySize).TextColor(t.Muted)
+		// One tidy column: both offers the width of the longer one, their
+		// text starting at the same x — the column takes the widest child's
+		// width and the shorter one fills it.
+		ui.Column(c).Gap(8).Children(func() {
+			for _, q := range []string{
+				"把内网 MySQL 和 Redis 分别暴露到 9000/9001",
+				"给 git.example.com 配一条 HTTPS 转发到内网 3000",
+			} {
+				if ui.Button(c, q).Height(ControlHeight).FillWidth().Justify(ui.Start).Clicked() {
+					v.chatInput = q
+					v.chatFocus = true
+				}
+			}
+		})
+	})
+}
+
+// chatAct is a message action: the caption-sized quiet link the original
+// page used for 复制, so the actions read as words under the message
+// rather than as a row of buttons.
+func chatAct(c *ui.Context, t Tokens, text, label, tip string) ui.Element {
+	return ui.Text(c, text).FontSize(CaptionSize).TextColor(t.Muted).
+		Label(label).Tooltip(tip).Padding(2, 4)
+}
+
+// chatRow is one message: the user's question as a right-aligned bubble,
+// or the assistant's reply with its state, its Markdown, the drafts it
+// produced, and the actions each side allows. Actions on a turn are the
+// design's: 复制 for both, 修改问题 on the question (and from its reply),
+// 重新生成 on the reply; none of them while a reply is in flight.
+func (v *View) chatRow(c *ui.Context, t Tokens, view appt.ChatView, row chatTurnView) {
+	a := v.App
+	turn := row.ChatTurn
+	if turn.Role == ai.RoleUser {
+		ui.Column(c).FillWidth().Gap(6).AlignItems(ui.End).Children(func() {
+			ui.Text(c, "你").FontSize(CaptionSize).TextColor(t.Muted)
+			// The bubble is the original page's: the accent's wash at a
+			// tenth, no border, the toolkit's own radius.
+			ui.Text(c, turn.Content).FontSize(BodySize).Selectable().Wrap().
+				Padding(8, 12).Radius(RadiusButton).
+				Background(t.Accent.Alpha(0.10)).TextColor(t.FG).
+				MaxWidth(chatBubbleMaxW)
+			ui.Row(c).Gap(2).Children(func() {
+				if chatAct(c, t, "复制", "复制问题", "复制这条原问题").Clicked() {
+					a.CopyText(turn.Content)
+				}
+				if !view.Busy {
+					if chatAct(c, t, "修改问题", "修改问题", "改写这条提问并重新生成；之后的回复会被移除").Clicked() {
+						v.startChatEdit(turn)
+					}
+				}
+			})
+		})
+		return
+	}
+
+	streaming := row.streaming
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icons.Chat).Size(14, 14).TextColor(t.Accent)
+			ui.Text(c, "JumpBoard 助手").FontSize(CaptionSize).Bold().TextColor(t.FG2)
+			if caption := chatStateCaption(turn, streaming); caption != "" {
+				ui.Text(c, caption).FontSize(CaptionSize).TextColor(chatStateColor(turn, streaming, t))
+			}
+		})
+		body := ai.WithoutDraftBlocks(turn.Content)
+		switch {
+		case streaming:
+			if body != "" {
+				markdown.Stream(c, body, &markdown.Options{})
+			} else {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Spinner(c).Label("正在生成")
+					ui.Text(c, "正在生成…").FontSize(BodySize).TextColor(t.Muted)
+				})
+			}
+		case body != "":
+			markdown.View(c, body, &markdown.Options{})
+		case strings.TrimSpace(turn.Content) != "":
+			ui.Text(c, "（这条回复只有配置草稿）").FontSize(CaptionSize).TextColor(t.Muted)
+		}
+		if !streaming && turn.Card != nil {
+			v.chatCard(c, t, view, turn)
+		}
+		if note := chatTurnNote(turn); note != "" && !streaming {
+			v.chatNote(c, t, turn, note)
+		}
+		if turn.Note != "" && !streaming && turn.State == "" {
+			ui.Text(c, turn.Note).FontSize(CaptionSize).TextColor(t.Muted).Wrap()
+		}
+		if !streaming {
+			ui.Row(c).Gap(2).Children(func() {
+				if chatAct(c, t, "复制", "复制回复", "只复制可读正文，不包含草稿 JSON").Clicked() {
+					a.CopyText(ai.WithoutDraftBlocks(turn.Content))
+				}
+				if !view.Busy {
+					if chatAct(c, t, "重新生成", "重新生成", "按同一个问题重新生成这条回复").Clicked() {
+						v.chatRegenerate(view, turn)
+					}
+					if chatAct(c, t, "修改问题", "修改问题", "改写前面的提问并重新生成；之后的回复会被移除").Clicked() {
+						if q := chatQuestionBefore(view, turn.ID); q != nil {
+							v.startChatEdit(*q)
+						}
+					}
+				}
+			})
+		}
+	})
+}
+
+// chatStateCaption is the reply head's state word.
+func chatStateCaption(turn appt.ChatTurn, streaming bool) string {
+	switch {
+	case streaming:
+		return "正在生成"
+	case turn.State == appt.ChatTurnStopped:
+		return "已停止 · 保留部分回复"
+	case turn.State == appt.ChatTurnFailed:
+		return "生成失败"
+	}
+	return ""
+}
+
+func chatStateColor(turn appt.ChatTurn, streaming bool, t Tokens) ui.Color {
+	switch {
+	case streaming:
+		return t.Muted
+	case turn.State == appt.ChatTurnFailed:
+		return t.Danger
+	}
+	return t.Meta
+}
+
+// chatTurnNote is the line under a reply that did not finish: why it
+// stopped or failed, with the retry a failure deserves.
+func chatTurnNote(turn appt.ChatTurn) string {
+	switch turn.State {
+	case appt.ChatTurnStopped:
+		return "已停止生成，保留了已生成的部分。"
+	case appt.ChatTurnFailed:
+		reason := strings.TrimSpace(turn.Err)
+		if reason == "" {
+			reason = "没有收到回复"
+		}
+		return "生成失败：" + reason + "。你的提问已保留，重试不会重复发送。"
+	}
+	return ""
+}
+
+// chatNote draws the note as a quiet chip; a failed reply carries its
+// retry here, where the eye lands on the failure.
+func (v *View) chatNote(c *ui.Context, t Tokens, turn appt.ChatTurn, note string) {
+	if turn.State != appt.ChatTurnFailed {
+		// A stopped reply keeps its text and says so in a caption, the way
+		// the original page phrased its notes.
+		ui.Text(c, note).FontSize(CaptionSize).TextColor(t.Muted).Wrap()
+		return
+	}
+	// A failed reply reads as the original error row: the reason in the
+	// danger color, and the retry as an ordinary button beside it.
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, note).FontSize(NoteSize).TextColor(t.Danger).Selectable().Wrap().Pretty().Grow(1)
+		if ui.Button(c, "重试").Label("重试").Height(ControlHeight).
+			Tooltip("用原问题重试，不重复添加用户消息").Clicked() {
+			v.chatReset()
+			v.App.RetryChat()
+		}
+	})
+}
+
+// chatQuestionBefore is the user turn a reply answers, for 修改问题 from
+// the reply.
+func chatQuestionBefore(view appt.ChatView, replyID int64) *appt.ChatTurn {
+	var last *appt.ChatTurn
+	for i := range view.Turns {
+		if view.Turns[i].ID == replyID {
+			return last
+		}
+		if view.Turns[i].Role == ai.RoleUser {
+			last = &view.Turns[i]
+		}
+	}
+	return nil
+}
+
+// chatRegenerate runs 重新生成 on a reply. For the latest reply that is
+// simply a new answer to the same question; for an earlier one everything
+// after it goes first, exactly as 修改问题 says it does, so the user is
+// told what will be removed and confirms it — no switch, just the same
+// confirmation the rest of the app uses for a removal.
+func (v *View) chatRegenerate(view appt.ChatView, turn appt.ChatTurn) {
+	q := chatQuestionBefore(view, turn.ID)
+	question := ""
+	if q != nil {
+		question = q.Content
+	}
+	var later []appt.ChatTurn
+	for i := range view.Turns {
+		if view.Turns[i].ID == turn.ID {
+			later = append([]appt.ChatTurn(nil), view.Turns[i+1:]...)
+			break
+		}
+	}
+	if len(later) == 0 {
+		v.chatReset()
+		v.App.RegenerateChat(turn.ID)
+		return
+	}
+	var questions []string
+	replies := 0
+	for _, t := range later {
+		switch t.Role {
+		case ai.RoleUser:
+			questions = append(questions, t.Content)
+		case ai.RoleAssistant:
+			replies++
+		}
+	}
+	what := fmt.Sprintf("之后的 %d 条回复", replies)
+	if len(questions) > 0 {
+		what = fmt.Sprintf("之后的问题「%s」和 %d 条回复", strings.Join(questions, "」「"), replies)
+	}
+	v.App.Ask(&appt.Confirm{
+		Title: "重新生成这条回复？",
+		Body: fmt.Sprintf("重新生成「%s」的回复，会先移除它%s（共 %d 条消息），再按同一个问题重新生成。",
+			chatTrim(question, 18), what, len(later)),
+		Label: "移除并重新生成",
+		Run: func() error {
+			v.chatReset()
+			return v.App.RegenerateChat(turn.ID)
+		},
+	})
+}
+
+// chatTrim shortens a question for a confirmation body.
+func chatTrim(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// startChatEdit loads a question into the composer for 修改问题: the
+// edit bar says what sending will do, and the next send replaces the
+// question and regenerates everything below it.
+func (v *View) startChatEdit(turn appt.ChatTurn) {
+	v.chatEditing = turn.ID
+	v.chatInput = turn.Content
+	v.chatFocus = true
+}
+
+// chatComposer is the message field and its controls. Enter sends and
+// Shift+Enter breaks the line, as the design's field does; an input
+// method's Enter (choosing a candidate) never reaches the field's key
+// handler, so a composing Enter sends nothing. A blank message is not a
+// message. While a reply is in flight the button is 停止, and the
+// elapsed line counts.
+func (v *View) chatComposer(c *ui.Context, t Tokens, view appt.ChatView) {
+	a := v.App
+	text := strings.TrimSpace(v.chatInput)
+	if view.Busy {
+		v.chatEditing = 0
+	}
+	ui.Box(c).Shrink(0).FillWidth().Children(func() {
+		ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(chatReadingW).Padding(8, 24, 14, 24).Gap(6).Children(func() {
+				if v.chatEditing != 0 {
+					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(4, 10).
+						Radius(RadiusButton).Background(t.Accent.Alpha(0.12)).Border(1, t.Accent.Alpha(0.30)).Children(func() {
+						ui.Icon(c, icons.Edit).Size(12, 12).TextColor(t.Accent)
+						ui.Text(c, "正在修改提问：发送后会替换原问题并重新生成，之后的回复会被移除").
+							FontSize(CaptionSize).TextColor(t.FG2).Wrap()
+						ui.Spacer(c)
+						if ui.Button(c, "取消").Label("取消修改").Clicked() {
+							v.chatReset()
+						}
+					})
+				}
+				box := ui.Column(c).FillWidth().Radius(RadiusButton).Background(t.Surface).Border(1, t.Border)
+				// The field is built inside its box; what the frame learns
+				// from it (composing, focus) is read right there, in the
+				// build, and the box's focus ring follows it.
+				var focused bool
+				box.Children(func() {
+					// The field's height follows its text, from two lines to
+					// chatComposerMax, then scrolls: a text node measures
+					// wrapped text exactly, while a text area is measured by
+					// its parent as one line whatever Lines/MinHeight/Height
+					// say (mygo v0.10.0, isolated in a bare tester) — which
+					// under-allocates the composer and pushes its foot below
+					// the window. So a transparent text node of the same font
+					// sets the height and the editor fills the box over it.
+					probe := v.chatInput
+					if strings.Count(probe, "\n") == 0 {
+						probe = "\n" + probe
+					}
+					ui.Box(c).FillWidth().MaxHeight(chatComposerMax).Clip().Children(func() {
+						ui.Text(c, probe).FontSize(BodySize).Padding(10, 12, 4, 12).FillWidth().Wrap().
+							TextColor(ui.Transparent).IgnoreInput(true)
+						in := ui.TextAreaBase(c, &v.chatInput).FontSize(BodySize).Padding(10, 12, 4, 12).
+							Absolute().Top(0).Left(0).Right(0).Bottom(0).
+							Placeholder("输入消息，Enter 发送，Shift+Enter 换行").Label("消息")
+						composing := in.Composing()
+						in.OnTextKey(func(k ui.TextKey) bool {
+							if k.Key != ui.KeyEnter || k.Mods != 0 || composing {
+								return false
+							}
+							v.sendChat(view)
+							k.SetText("")
+							return true
+						})
+						if v.chatFocus {
+							in.Focus()
+							v.chatFocus = false
+						}
+						focused = in.Focused()
+					})
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(4, 8, 8, 12).Children(func() {
+						// The placeholder already says how Enter and Shift+Enter
+						// behave; the foot carries only what is live: the elapsed
+						// seconds while a reply streams, and the key action.
+						ui.Spacer(c)
+						if view.Busy {
+							secs := int(time.Since(view.Started).Seconds())
+							ui.Textf(c, "已生成 %d 秒", secs).FontSize(CaptionSize).FontFeatures("tnum").TextColor(t.Meta)
+						}
+						if view.Busy {
+							if ui.Button(c, "停止").Label("停止生成").Height(ControlHeight).Clicked() {
+								a.StopChat()
+							}
+						} else {
+							if ui.PrimaryButton(c, "发送").Height(ControlHeight).Disabled(text == "").Clicked() {
+								v.sendChat(view)
+							}
+						}
+					})
+				})
+				if focused {
+					box.BorderColor(t.AccentLine)
+				}
+			})
+		})
+	})
+}
+
+// sendChat sends the composer's text: as an edit when a question is
+// being edited, else as a new question. Blank text is not sent; neither
+// is anything while a reply is in flight.
+func (v *View) sendChat(view appt.ChatView) {
+	text := strings.TrimSpace(v.chatInput)
+	if text == "" || view.Busy {
+		return
+	}
+	a := v.App
+	if v.chatEditing != 0 {
+		id := v.chatEditing
+		v.chatReset()
+		a.EditChatMessage(id, text)
+		return
+	}
+	v.chatInput = ""
+	v.chatListState.ScrollToEnd()
+	a.SendChatMessage(text)
 }
 
 // hasDraftConflicts reports whether the batch contains a stale edit.
@@ -481,6 +818,36 @@ func hasDraftConflicts(drafts []appt.AIDraft) bool {
 		}
 	}
 	return false
+}
+
+// chatMarkConflicts compares every pending edit on screen with the rule it
+// would change, so a rule edited after the proposal is explained where the
+// draft is shown, before anyone tries to import it. Only the pending set is
+// checked: a history or imported card is a record, and nothing will write
+// it. The view is the page's own copy, so marking it touches no shared state.
+func (v *View) chatMarkConflicts(view *appt.ChatView) {
+	mark := func(d *appt.AIDraft) {
+		if d.Operation != "update" || d.Original == nil || d.Conflict != "" {
+			return
+		}
+		cur, err := v.App.Store.GetMapping(d.TargetID)
+		switch {
+		case err != nil || cur.ID == "":
+			d.Conflict = "原规则已不存在，请重新生成草稿，避免覆盖你的改动。"
+		case cur.UpdatedAt != d.Original.UpdatedAt:
+			d.Conflict = "原规则已在对话后被修改，请重新生成草稿，避免覆盖你的改动。"
+		}
+	}
+	for i := range view.Turns {
+		if card := view.Turns[i].Card; card != nil && card.State == appt.ChatDraftPending {
+			for j := range card.Drafts {
+				mark(&card.Drafts[j])
+			}
+		}
+	}
+	for i := range view.Drafts {
+		mark(&view.Drafts[i])
+	}
 }
 
 // chatDraftDiff shows only fields that actually change. Unchanged fields
@@ -546,85 +913,4 @@ func listenAddress(m model.Mapping) string {
 
 func upstreamAddress(m model.Mapping) string {
 	return fmt.Sprintf("%s:%d", m.UpstreamHost, m.UpstreamPort)
-}
-
-// chatImportBar is the preview section's foot: the one button that
-// writes every waiting draft into the current scene, behind the
-// confirmation an import deserves.
-//
-// The note rides here, at the section's tail rather than under its head:
-// the list follows its end, so the tail is the part the eye lands on — a
-// cap's cut or a dropped draft said only in the head would sit above the
-// fold of a five-card reply, read by no one.
-func (v *View) chatImportBar(c *ui.Context, t Tokens, drafts []appt.AIDraft, note string, busy bool) {
-	a := v.App
-	ui.Column(c).Gap(6).MaxWidth(760).Children(func() {
-		if note != "" {
-			ui.Text(c, note).FontSize(CaptionSize).TextColor(t.Muted).Wrap().Pretty()
-		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Textf(c, "导入到当前场景「%s」", a.ActiveWorkspaceName()).FontSize(CaptionSize).TextColor(t.Muted).Grow(1)
-			if ui.PrimaryButton(c, "导入到当前场景").Disabled(busy || hasDraftConflicts(drafts)).
-				Tooltip("把上面的草稿写入当前场景，走与手动新建相同的校验；之后点「应用配置」生效").Clicked() {
-				n := len(drafts)
-				a.Ask(&appt.Confirm{
-					Title: "导入映射",
-					Body:  "把 " + strconv.Itoa(n) + " 条草稿写入当前场景，端口冲突会整批拒绝。导入后点「应用配置」才会生效。",
-					Label: "导入",
-					Run:   a.ImportChatDrafts,
-				})
-			}
-		})
-	})
-}
-
-// sendChat hands the composer's text to the app and clears the field.
-// The message joins the conversation the app holds; the reply arrives
-// in the state the next frames read.
-func (v *View) sendChat() {
-	text := strings.TrimSpace(v.chatInput)
-	if text == "" {
-		return
-	}
-	v.chatInput = ""
-	v.App.SendChatMessage(text)
-}
-
-// chatComposer is the composer: the field and the send button on one row,
-// Enter and click both sending, an empty field or a reply on its way
-// refusing.
-//
-// The row is reserved, never shared: it keeps its natural height
-// (Shrink(0)), so the conversation above scrolls inside its own panel
-// rather than stacking the composer under a taller page — which is what
-// happened when the field and the button sat in the page's column
-// directly, the field stretched full width and the button full width
-// beneath it, flush with the window's bottom edge.
-func (v *View) chatComposer(c *ui.Context, t Tokens, busy bool) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		in := ui.TextInput(c, &v.chatInput).
-			Placeholder("描述要转发的服务，或接着上一条继续聊").
-			Grow(1).Label("消息")
-		send := ui.PrimaryButton(c, "发送").Disabled(busy || v.chatInput == "")
-		if (in.Submitted() || send.Clicked()) && v.chatInput != "" && !busy {
-			v.sendChat()
-		}
-	})
-}
-
-// userBubbleRadius is the question bubble's corner set for its place in a
-// run. The side facing the run's interior is squared off a little, which is
-// what makes consecutive messages read as one block instead of a stack of
-// separate cards.
-func userBubbleRadius(group int) float32 {
-	// The toolkit's Radius takes one value, so the interior corners are
-	// pulled in uniformly rather than per-corner: the bubble still reads as
-	// a bubble, just a tighter one inside a run.
-	switch group {
-	case 1, 3: // first or last of a run: a touch tighter than alone
-		return RadiusChip - 1
-	case 2: // interior: tightest
-		return RadiusChip - 2
-	}
-	return RadiusChip
 }

@@ -74,6 +74,23 @@ type View struct {
 	// field and the list, with the whitelist fields' main-thread home.
 	chatInput     string
 	chatListState ui.ListState
+	// chatSidebarOpen is the conversation list's overlay on a narrow
+	// window (wide windows show it beside the chat). chatCtxOpen is the
+	// header's "what gets sent" panel. chatEditing is the user turn being
+	// edited (0 = none): its text sits in the composer with the edit bar.
+	// chatFocus asks the composer to take the focus on its next frame.
+	// chatReviewOpen is the draft review panel, on chatReviewTurn's card
+	// (0 = the latest card); chatDraftEdits and chatDraftErrs hold what the
+	// user typed into its fields and what the app said about it, for as
+	// long as the panel stays open.
+	chatSidebarOpen bool
+	chatCtxOpen     bool
+	chatReviewOpen  bool
+	chatReviewTurn  int64
+	chatDraftEdits  map[int64]*chatDraftEdit
+	chatDraftErrs   map[int64]map[string]string
+	chatEditing     int64
+	chatFocus       bool
 	// The log and history lists keep their scroll position in the view:
 	// a ListState built inside a frame forgets it every frame, so the
 	// list could never be scrolled past its first page.

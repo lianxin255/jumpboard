@@ -44,7 +44,7 @@ func TestAIMappingEntryGoesToChat(t *testing.T) {
 	if a.Page() != appt.PageAIChat {
 		t.Fatalf("the entry should land on the AI chat page, got %v", a.Page())
 	}
-	for _, want := range []string{"发送", "说说你想转发的服务"} {
+	for _, want := range []string{"发送", "开始新的对话"} {
 		if !tt.HasText(want) {
 			t.Errorf("the chat page should show %q: %v", want, tt.Texts())
 		}
@@ -111,12 +111,18 @@ func TestAIMappingWalkthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "the draft card", func() bool {
-		return tt.HasText("待审草稿（1 条）") && tt.HasText("面板里的 MySQL")
+		return tt.HasText("1 条草稿 · 尚未导入") && tt.HasText("面板里的 MySQL")
 	})
 
 	// Filling the draft in opens the ordinary form over the chat page —
 	// the one dialog on it — and saving goes through the same validation
 	// as a typed mapping.
+	// Drafts are reviewed on demand: the card opens the panel, and
+	// filling the draft in from there opens the ordinary form.
+	if err := tt.Click("审阅草稿"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "the review panel", func() bool { return tt.HasText("导入 1 条") })
 	if err := tt.Click("填入表单 面板里的 MySQL"); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +162,7 @@ func TestAIMappingShowsAnError(t *testing.T) {
 	}
 	waitFor(t, tt, "the error text", func() bool { return tt.HasText("AI 服务返回 500") })
 	// The fill button only renders when a draft came back.
-	if tt.HasText("填入表单") {
+	if tt.HasText("填入表单") || tt.HasText("审阅草稿") {
 		t.Errorf("no draft card should show: %v", tt.Texts())
 	}
 	if list, _ := a.Store.ListMappings(a.ActiveWorkspace()); len(list) != 0 {

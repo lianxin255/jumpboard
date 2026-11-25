@@ -95,6 +95,16 @@ func (a *App) switchWorkspace(id string) error {
 	if err := a.Store.SetActiveWorkspace(id); err != nil {
 		return fmt.Errorf("切换失败: %w", err)
 	}
+	// A reply on its way belongs to the scene it was asked in; it is
+	// stopped here, kept under that scene's conversation, and the scene
+	// being left is not kept waiting on it.
+	a.mu.Lock()
+	a.pruneEmptyChatSessionLocked()
+	a.cancelChatLocked()
+	// The chat state on screen belongs to the scene being left; the next
+	// read reloads it for the new one, whatever the page asked before.
+	a.chatLoaded = false
+	a.mu.Unlock()
 	if err := a.Reload(); err != nil {
 		_ = a.Store.SetActiveWorkspace(prev)
 		return err

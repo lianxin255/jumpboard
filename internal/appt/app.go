@@ -245,25 +245,32 @@ type App struct {
 	filterRationale string
 	filterIDs       map[string]bool
 
-	// The AI conversation the chat page holds: the turns so far, the
-	// reply on its way (chatPartial while chatStreaming delivers
-	// fragments), and the drafts the last reply proposed, waiting for
-	// the user's import decision. Behind the mutex because the request
-	// goroutine writes them and every frame reads them, like the
-	// interpretation's state.
-	chatTurns     []ai.ChatTurn
+	// The AI chat: the open scene's conversations and a mirror of the
+	// open conversation — its turns, the reply on its way (chatPartial
+	// while chatStreaming delivers fragments) and the drafts waiting for
+	// the user's decision. The store holds the truth; these are copies
+	// the page reads every frame, behind the mutex because the request
+	// goroutine writes them.
+	chatLoaded   bool
+	chatScene    string
+	chatSessions []store.AIChatSession
+	chatSession  string
+	chatTurns    []ChatTurn
+	// chatDrafts are sanitized AIDrafts of the pending set, never raw
+	// model output; chatDropped is the reply whose set the user emptied.
+	chatDrafts  []AIDraft
+	chatDropped int64
+	// chatRecovered lists drafts saved by versions without conversations,
+	// whose reply is gone: read-only, droppable, never pending.
+	chatRecovered []AIDraft
 	chatPartial   string
-	chatStreaming bool
 	chatBusy      bool
+	chatStarted   time.Time
 	chatErr       string
-	// chatNote says what a reply's drafts had dropped or capped.
-	chatNote string
-	// chatDrafts are sanitized AIDrafts, never raw model output.
-	chatDrafts []AIDraft
-	// chatScene binds the conversation to the scene whose rules it knows.
-	// Replies and pending edits cannot be applied to another scene after a
-	// switch or an application restart.
-	chatScene string
+	// chatGen numbers the requests; a fragment from an older one is a
+	// late result and lands nowhere. chatReq is the request in flight.
+	chatGen uint64
+	chatReq *chatRequest
 
 	// The update the last check found, if any, and how far its download
 	// got: negative means unknown or not downloading. updateBusy covers a
@@ -419,6 +426,11 @@ func (a *App) Close() {
 		a.conf.Stop()
 	}
 	_ = a.Eng.Stop()
+	// A reply on its way ends with the window: its part is saved under
+	// its conversation before the store closes.
+	a.mu.Lock()
+	a.cancelChatLocked()
+	a.mu.Unlock()
 	a.bg.Wait()
 	if a.Store != nil {
 		_ = a.Store.Close()

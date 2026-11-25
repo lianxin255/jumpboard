@@ -24,7 +24,7 @@ func TestAIMultiDraftFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "both drafts", func() bool {
-		return tt.HasText("待审草稿（2 条）") && tt.HasText("内网 MySQL") && tt.HasText("内网 Redis")
+		return tt.HasText("2 条草稿 · 尚未导入") && tt.HasText("内网 MySQL") && tt.HasText("内网 Redis")
 	})
 	// The cards read as the rules they would become: the forwarding
 	// relation the workbench's rows carry, not a bare sentence.
@@ -42,6 +42,10 @@ func TestAIMultiDraftFlow(t *testing.T) {
 
 	// Filling the first draft into the form opens it prefilled, and
 	// saving goes through the ordinary validation.
+	if err := tt.Click("审阅草稿"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "the review panel", func() bool { return tt.HasText("导入 2 条") })
 	if err := tt.Click("填入表单 内网 MySQL"); err != nil {
 		t.Fatal(err)
 	}

@@ -108,9 +108,51 @@ func (s *Store) migrate() error {
 			explanation TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_ai_chat_drafts_workspace ON ai_chat_drafts(workspace_id, sort_order, id)`,
+		`CREATE TABLE IF NOT EXISTS ai_chat_sessions (
+			id TEXT PRIMARY KEY,
+			workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+			title TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ai_chat_sessions_workspace ON ai_chat_sessions(workspace_id, updated_at, id)`,
 	} {
 		if _, err := s.db.Exec(ddl); err != nil {
 			return fmt.Errorf("creating AI chat schema: %w", err)
+		}
+	}
+	// A database from before conversations existed has the tables but
+	// not their owners: every turn gains its session and outcome, every
+	// draft the reply that proposed it and its state. The defaults are
+	// what ListAIChatSessions reads as "not yet adopted", so the history
+	// is moved into a conversation on first use instead of being dropped.
+	for _, table := range []struct {
+		name    string
+		columns []struct{ name, ddl string }
+	}{
+		{"ai_chat_turns", []struct{ name, ddl string }{
+			{"session_id", `ALTER TABLE ai_chat_turns ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`},
+			{"state", `ALTER TABLE ai_chat_turns ADD COLUMN state TEXT NOT NULL DEFAULT ''`},
+			{"error", `ALTER TABLE ai_chat_turns ADD COLUMN error TEXT NOT NULL DEFAULT ''`},
+			{"note", `ALTER TABLE ai_chat_turns ADD COLUMN note TEXT NOT NULL DEFAULT ''`},
+		}},
+		{"ai_chat_drafts", []struct{ name, ddl string }{
+			{"session_id", `ALTER TABLE ai_chat_drafts ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`},
+			{"turn_id", `ALTER TABLE ai_chat_drafts ADD COLUMN turn_id INTEGER NOT NULL DEFAULT 0`},
+			{"state", `ALTER TABLE ai_chat_drafts ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'`},
+		}},
+	} {
+		cols, err := s.tableColumns(table.name)
+		if err != nil {
+			return err
+		}
+		for _, c := range table.columns {
+			if cols[c.name] {
+				continue
+			}
+			if _, err := s.db.Exec(c.ddl); err != nil {
+				return fmt.Errorf("adding %s.%s: %w", table.name, c.name, err)
+			}
 		}
 	}
 	return nil

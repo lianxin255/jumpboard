@@ -178,18 +178,18 @@ func TestChatStreamDeliversDeltas(t *testing.T) {
 }
 
 // TestWireTurnsTrimsTheWindow checks the history the wire carries: the
-// newest chatTurnsMax turns survive, the window starts on a user turn,
+// newest ChatTurnsMax turns survive, the window starts on a user turn,
 // and a turn with a role the wire has no meaning for never travels.
 func TestWireTurnsTrimsTheWindow(t *testing.T) {
 	var turns []ChatTurn
-	for i := 0; i < chatTurnsMax+3; i++ {
+	for i := 0; i < ChatTurnsMax+3; i++ {
 		turns = append(turns, ChatTurn{Role: RoleUser, Content: "问 " + itochat(i)})
 		turns = append(turns, ChatTurn{Role: RoleAssistant, Content: "答 " + itochat(i)})
 	}
 	turns = append(turns, ChatTurn{Role: "system", Content: "system 不该混进来"})
 	msgs := wireTurns(turns)
-	if len(msgs) != chatTurnsMax+1 {
-		t.Fatalf("messages = %d, want system + %d", len(msgs)-1, chatTurnsMax)
+	if len(msgs) != ChatTurnsMax+1 {
+		t.Fatalf("messages = %d, want system + %d", len(msgs)-1, ChatTurnsMax)
 	}
 	if msgs[0].Role != "system" {
 		t.Fatalf("the system prompt must lead")

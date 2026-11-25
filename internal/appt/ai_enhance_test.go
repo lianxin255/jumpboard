@@ -187,21 +187,37 @@ func TestChatRetryDoesNotDuplicateQuestion(t *testing.T) {
 // remove imported mappings or another scene's saved conversation.
 func TestChatClearOnlyAffectsScene(t *testing.T) {
 	a := droppedApp(t)
-	if err := a.Store.AddAIChatTurn(store.DefaultWorkspaceID, ai.RoleUser, "默认场景问题", 1); err != nil {
+	if _, err := a.Store.AddAIChatTurn(store.DefaultWorkspaceID, "", ai.RoleUser, "默认场景问题", 1); err == nil {
+		t.Fatal("a turn without a conversation must be refused")
+	}
+	def, err := a.Store.CreateAIChatSession(store.DefaultWorkspaceID, "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Store.AddAIChatTurn(store.DefaultWorkspaceID, def.ID, ai.RoleUser, "默认场景问题", 1); err != nil {
 		t.Fatal(err)
 	}
 	home, err := a.Store.CreateWorkspace("家里")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Store.AddAIChatTurn(home.ID, ai.RoleUser, "家里场景问题", 2); err != nil {
+	away, err := a.Store.CreateAIChatSession(home.ID, "", 2)
+	if err != nil {
 		t.Fatal(err)
 	}
-	a.ClearChat()
-	if turns, _ := a.Store.ListAIChatTurns(store.DefaultWorkspaceID, 50); len(turns) != 0 {
-		t.Errorf("the current scene was not cleared: %+v", turns)
+	if _, err := a.Store.AddAIChatTurn(home.ID, away.ID, ai.RoleUser, "家里场景问题", 2); err != nil {
+		t.Fatal(err)
 	}
-	if turns, _ := a.Store.ListAIChatTurns(home.ID, 50); len(turns) != 1 {
+	if err := a.ClearChat(); err != nil {
+		t.Fatal(err)
+	}
+	if turns, _ := a.Store.ListAIChatTurns(store.DefaultWorkspaceID, def.ID, 50); len(turns) != 0 {
+		t.Errorf("the current conversation was not cleared: %+v", turns)
+	}
+	if turns, _ := a.Store.ListAIChatTurns(home.ID, away.ID, 50); len(turns) != 1 {
 		t.Errorf("another scene must keep its history: %+v", turns)
+	}
+	if sessions, _ := a.Store.ListAIChatSessions(store.DefaultWorkspaceID); len(sessions) != 1 || sessions[0].ID != def.ID {
+		t.Errorf("clearing keeps the conversation itself: %+v", sessions)
 	}
 }
