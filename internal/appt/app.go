@@ -197,6 +197,9 @@ type App struct {
 	chatLastRequest string
 	// bg tracks RunBackground's goroutines, so Close can wait them out.
 	bg sync.WaitGroup
+	// closing is set once Close has begun. A task that asks to start
+	// after that is refused, so bg.Add can never race Close's bg.Wait.
+	closing bool
 	// closers hold the cleanups OnClose registered — the UI's terminal
 	// sessions hang up here — run once, before the store closes. Guarded
 	// by closeMu, which its own is: a terminal lands from a goroutine.
@@ -430,6 +433,7 @@ func (a *App) Close() {
 	// its conversation before the store closes.
 	a.mu.Lock()
 	a.cancelChatLocked()
+	a.closing = true
 	a.mu.Unlock()
 	a.bg.Wait()
 	if a.Store != nil {
@@ -687,17 +691,32 @@ func (a *App) RunAction(action string, fn func() error) {
 // from their own background runner with the guard already held, so the
 // accepted stop or scene switch reports its action without being refused
 // as a second task.
-func (a *App) runBackground(action string, fn func() error, guard bool) {
+// trackBackground counts one background task for Close to wait for. It
+// reports false once Close has begun, so no task starts after the wait.
+func (a *App) trackBackground() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closing {
+		return false
+	}
 	a.bg.Add(1)
-	defer a.bg.Done()
+	return true
+}
+
+func (a *App) runBackground(action string, fn func() error, guard bool) {
+	if !a.trackBackground() {
+		return
+	}
 	a.mu.Lock()
 	if guard && a.busy {
 		a.mu.Unlock()
+		a.bg.Done()
 		return
 	}
 	a.busy, a.busyAction = true, action
 	a.mu.Unlock()
 	go func() {
+		defer a.bg.Done()
 		var err error
 		func() {
 			defer func() {
@@ -713,6 +732,12 @@ func (a *App) runBackground(action string, fn func() error, guard bool) {
 		if err != nil {
 			a.setStatus(err.Error(), true)
 			a.Log.Error("%v", err)
+		}
+		a.mu.Lock()
+		closing := a.closing
+		a.mu.Unlock()
+		if closing {
+			return
 		}
 		_ = a.Reload()
 	}()

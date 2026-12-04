@@ -440,7 +440,9 @@ func (a *App) SendChatMessage(text string) {
 // a minute, and applying or stopping rules must not queue behind it, nor
 // must the question be dropped because another action happens to run.
 func (a *App) runChat(fn func() error) {
-	a.bg.Add(1)
+	if !a.trackBackground() {
+		return
+	}
 	go func() {
 		defer a.bg.Done()
 		if err := fn(); err != nil {
