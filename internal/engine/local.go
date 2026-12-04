@@ -177,6 +177,9 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		addr := listenAddr(m.ListenPort)
 		key := ruleKey{proto: m.Protocol, listen: addr, upstream: upstream}
 		if existing, ok := l.running[key]; ok {
+			if r, ok := existing.(streamRetargeter); ok {
+				r.setWhitelist(parseWhitelist(spec.WhitelistIPs))
+			}
 			want[key] = true
 			next[key] = existing
 			res.Retargeted = append(res.Retargeted, addr)
@@ -194,6 +197,7 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 			// stream forwarder reports its bound address, which differs in
 			// form from the ":port" these keys are built from.
 			old.setUpstream(upstream)
+			old.setWhitelist(parseWhitelist(spec.WhitelistIPs))
 			want[oldKey] = true
 			want[key] = true
 			next[key] = old
@@ -311,11 +315,12 @@ func (l *Local) streamOn(addr string, proto model.Protocol) (streamRetargeter, r
 	return nil, ruleKey{}, false
 }
 
-// streamRetargeter is a stream forwarder whose upstream can be swapped
-// without closing the listener.
+// streamRetargeter is a stream forwarder whose upstream and whitelist can
+// be swapped without closing the listener.
 type streamRetargeter interface {
 	forwarder
 	setUpstream(string)
+	setWhitelist([]*net.IPNet)
 }
 
 // applyRedirects starts or keeps the port-80 listener that sends plain

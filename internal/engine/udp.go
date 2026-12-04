@@ -24,8 +24,9 @@ type udpForwarder struct {
 	upstream atomic.Pointer[string]
 	idle     time.Duration
 	// whitelist limits which clients may send, the same filter the HTTP
-	// and TCP paths apply.
-	whitelist []*net.IPNet
+	// and TCP paths apply. It is swapped in place by setWhitelist, which
+	// keeps the sessions a changed list does not need to disturb.
+	whitelist atomic.Pointer[[]*net.IPNet]
 
 	mu       sync.Mutex
 	sessions map[string]*udpSession
@@ -66,12 +67,12 @@ func newUDPForwarder(listenAddr, upstream string, idle time.Duration, whitelist 
 		return nil, err
 	}
 	f := &udpForwarder{
-		conn:      conn,
-		idle:      idle,
-		whitelist: whitelist,
-		poke:      poke,
-		sessions:  map[string]*udpSession{},
+		conn:     conn,
+		idle:     idle,
+		poke:     poke,
+		sessions: map[string]*udpSession{},
 	}
+	f.whitelist.Store(&whitelist)
 	f.upstream.Store(&upstream)
 	f.wg.Add(2)
 	go f.readClients()
@@ -96,6 +97,10 @@ func (f *udpForwarder) setUpstream(upstream string) {
 }
 
 func (f *udpForwarder) target() string { return *f.upstream.Load() }
+
+// setWhitelist swaps the address filter. Unlike a retarget it keeps the
+// sessions: their sockets still lead to the same upstream.
+func (f *udpForwarder) setWhitelist(list []*net.IPNet) { f.whitelist.Store(&list) }
 
 func (f *udpForwarder) key() ruleKey {
 	return ruleKey{proto: model.UDP, listen: f.conn.LocalAddr().String(), upstream: f.target()}
@@ -124,7 +129,7 @@ func (f *udpForwarder) readClients() {
 			}
 			continue
 		}
-		if !allowed(f.whitelist, clientAddr.String()) {
+		if !allowed(*f.whitelist.Load(), clientAddr.String()) {
 			continue
 		}
 		s := f.session(clientAddr)

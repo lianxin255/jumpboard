@@ -90,8 +90,9 @@ type tcpForwarder struct {
 	// whitelist limits which clients may connect, the same filter the HTTP
 	// path applies. Without it a TCP rule — SSH, RDP, MySQL — would answer
 	// every address even when the whitelist is on, which is the opposite of
-	// what the setting promises.
-	whitelist []*net.IPNet
+	// what the setting promises. It is swapped in place by setWhitelist, so
+	// a changed list reaches a rule that keeps its listener.
+	whitelist atomic.Pointer[[]*net.IPNet]
 
 	// mu guards live: the pipes running now, closable from Close.
 	mu   sync.Mutex
@@ -103,7 +104,8 @@ func newTCPForwarder(listenAddr, upstream string, idle time.Duration, access *ac
 	if err != nil {
 		return nil, err
 	}
-	f := &tcpForwarder{ln: ln, idle: idle, access: access, whitelist: whitelist, poke: poke, live: map[*tcpPipe]struct{}{}}
+	f := &tcpForwarder{ln: ln, idle: idle, access: access, poke: poke, live: map[*tcpPipe]struct{}{}}
+	f.whitelist.Store(&whitelist)
 	f.upstream.Store(&upstream)
 	f.wg.Add(1)
 	go f.serve()
@@ -113,6 +115,10 @@ func newTCPForwarder(listenAddr, upstream string, idle time.Duration, access *ac
 // setUpstream points the rule at a new backend without touching the
 // listener, so the port stays bound and live connections keep running.
 func (f *tcpForwarder) setUpstream(upstream string) { f.upstream.Store(&upstream) }
+
+// setWhitelist swaps the address filter without touching the listener, so
+// a list the user just changed reaches the rule at once.
+func (f *tcpForwarder) setWhitelist(list []*net.IPNet) { f.whitelist.Store(&list) }
 
 func (f *tcpForwarder) target() string { return *f.upstream.Load() }
 
@@ -155,7 +161,7 @@ func (f *tcpForwarder) serve() {
 		// whitelist that skipped TCP would leave the sensitive rules
 		// open while the web ones are closed. A refused client is not
 		// a served one, so it never reaches the counters.
-		if !allowed(f.whitelist, client.RemoteAddr().String()) {
+		if !allowed(*f.whitelist.Load(), client.RemoteAddr().String()) {
 			_ = client.Close()
 			continue
 		}
