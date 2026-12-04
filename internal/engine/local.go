@@ -126,10 +126,13 @@ func (l *Local) Stop() error {
 
 // Apply replaces the rules with spec.
 //
-// The whole set is prepared before anything is switched over: every new
-// listener is opened first, so a port that cannot be bound fails the apply
-// while the previous rules keep running. Only then are the listeners that
-// are no longer wanted closed.
+// It runs in two phases. The first opens every listener the spec needs that
+// no running forwarder holds, so a port that cannot be bound fails the apply
+// while the previous rules keep running. The second, which cannot fail, then
+// switches the rules that are kept: a stream listener that stays on its port
+// is retargeted and given the current whitelist in place, and an HTTP port
+// that is already serving is closed and rebound. Only after that are the
+// listeners no longer wanted closed.
 //
 // Rules whose listen address and upstream are unchanged are left alone,
 // which keeps an apply from dropping live connections — the app applies
@@ -167,8 +170,10 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 	want := map[ruleKey]bool{}
 	next := map[ruleKey]forwarder{}
 	var opened []forwarder
+	whitelist := parseWhitelist(spec.WhitelistIPs)
 
-	// Stream rules.
+	// Phase one: the stream rules that need a listener of their own.
+	fresh := map[ruleKey]bool{}
 	for _, m := range spec.Mappings {
 		if !m.Protocol.IsStream() {
 			continue
@@ -176,36 +181,18 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		upstream := net.JoinHostPort(m.UpstreamHost, fmt.Sprint(m.UpstreamPort))
 		addr := listenAddr(m.ListenPort)
 		key := ruleKey{proto: m.Protocol, listen: addr, upstream: upstream}
-		if existing, ok := l.running[key]; ok {
-			if r, ok := existing.(streamRetargeter); ok {
-				r.setWhitelist(parseWhitelist(spec.WhitelistIPs))
-			}
-			want[key] = true
-			next[key] = existing
-			res.Retargeted = append(res.Retargeted, addr)
+		if _, ok := l.running[key]; ok {
 			continue
 		}
 		// The same port with a different upstream is a retarget, not a new
 		// rule: the old listener still holds the port, so opening another
 		// would fail with "address already in use" — and changing a
-		// backend is the most common edit there is.
-		if old, oldKey, ok := l.streamOn(addr, m.Protocol); ok {
-			// The listener moves to the map under its new key; the entry
-			// under the old one must survive the "close what is no longer
-			// wanted" pass, because both keys name the same forwarder.
-			// oldKey is the key as it sits in the map, not old.key(): a
-			// stream forwarder reports its bound address, which differs in
-			// form from the ":port" these keys are built from.
-			old.setUpstream(upstream)
-			old.setWhitelist(parseWhitelist(spec.WhitelistIPs))
-			want[oldKey] = true
-			want[key] = true
-			next[key] = old
-			res.Retargeted = append(res.Retargeted, addr)
+		// backend is the most common edit there is. It is switched in
+		// phase two, once nothing can fail any more.
+		if _, _, ok := l.streamOn(addr, m.Protocol); ok {
 			continue
 		}
 		idle := idleFor(m, spec)
-		whitelist := parseWhitelist(spec.WhitelistIPs)
 		// The watcher callback is handed to the constructor, so the serving
 		// goroutine it starts already has one: a rule whose first connection
 		// ends before any reapply would otherwise never wake the table.
@@ -224,11 +211,20 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		}
 		want[key] = true
 		next[key] = f
+		fresh[key] = true
 		opened = append(opened, f)
 		res.Started = append(res.Started, addr)
 	}
 
-	// HTTP and HTTPS ports.
+	// Phase one: the HTTP and HTTPS ports nothing is serving yet.
+	type webPlan struct {
+		port   int
+		proto  model.Protocol
+		routes []route
+		cfg    *tls.Config
+		key    ruleKey
+	}
+	var held []webPlan
 	for port, routes := range byPort {
 		proto := routes[0].mapping.Protocol
 		// A port serves one protocol. Grouping by port alone would serve an
@@ -244,19 +240,16 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		}
 		key := ruleKey{proto: proto, listen: listenAddr(port)}
 		// Load the certificates first: a rule whose certificate cannot be
-		// read must not take the running site down, and the old listener
-		// has to go before the new one can bind the same port.
+		// read must not take the running site down.
 		cfg, err := prepareTLS(proto, routes)
 		if err != nil {
 			closeAll(opened)
 			return res, &ErrBind{Port: port, Proto: strings.ToUpper(string(proto)), Err: err}
 		}
-		for k, old := range l.running {
-			if k.listen == key.listen && (k.proto == model.HTTP || k.proto == model.HTTPS) {
-				want[k] = true
-				_ = old.Close()
-				delete(l.running, k)
-			}
+		plan := webPlan{port: port, proto: proto, routes: routes, cfg: cfg, key: key}
+		if l.webOn(key.listen) {
+			held = append(held, plan)
+			continue
 		}
 		f, err := startHTTPForwarder(port, proto, routes, spec, l.access, cfg)
 		if err != nil {
@@ -266,7 +259,71 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		want[key] = true
 		next[key] = f
 		opened = append(opened, f)
-		res.Started = append(res.Started, listenAddr(port))
+		res.Started = append(res.Started, key.listen)
+	}
+
+	// Phase two: the HTTP and HTTPS ports already serving. The old listener
+	// has to go before the new one can bind the same port. This is the one
+	// step that can still fail after something was given up; it runs before
+	// any stream rule is switched, so that costs one port's listener and
+	// not the whole apply.
+	for _, p := range held {
+		for k, old := range l.running {
+			if k.listen == p.key.listen && (k.proto == model.HTTP || k.proto == model.HTTPS) {
+				want[k] = true
+				_ = old.Close()
+				delete(l.running, k)
+			}
+		}
+		f, err := startHTTPForwarder(p.port, p.proto, p.routes, spec, l.access, p.cfg)
+		if err != nil {
+			closeAll(opened)
+			return res, &ErrBind{Port: p.port, Proto: strings.ToUpper(string(p.proto)), Err: err}
+		}
+		want[p.key] = true
+		next[p.key] = f
+		opened = append(opened, f)
+		res.Started = append(res.Started, p.key.listen)
+	}
+
+	// Phase two: the stream rules that keep their listener. Both the exact
+	// match and the retarget get the current whitelist here: a filter that
+	// only reaches new listeners leaves a running rule answering addresses
+	// the user just removed.
+	for _, m := range spec.Mappings {
+		if !m.Protocol.IsStream() {
+			continue
+		}
+		upstream := net.JoinHostPort(m.UpstreamHost, fmt.Sprint(m.UpstreamPort))
+		addr := listenAddr(m.ListenPort)
+		key := ruleKey{proto: m.Protocol, listen: addr, upstream: upstream}
+		if fresh[key] {
+			continue
+		}
+		if existing, ok := l.running[key]; ok {
+			if r, ok := existing.(streamRetargeter); ok {
+				r.setWhitelist(whitelist)
+			}
+			want[key] = true
+			next[key] = existing
+			res.Retargeted = append(res.Retargeted, addr)
+			continue
+		}
+		if old, oldKey, ok := l.streamOn(addr, m.Protocol); ok {
+			// The listener moves to the map under its new key; the entry
+			// under the old one must survive the "close what is no longer
+			// wanted" pass, because both keys name the same forwarder.
+			// oldKey is the key as it sits in the map, not old.key(): a
+			// stream forwarder reports its bound address, which differs in
+			// form from the ":port" these keys are built from.
+			old.setUpstream(upstream)
+			old.setWhitelist(whitelist)
+			want[oldKey] = true
+			want[key] = true
+			next[key] = old
+			res.Retargeted = append(res.Retargeted, addr)
+			continue
+		}
 	}
 
 	// The HTTP→HTTPS redirects. One listener on port 80 serves every
@@ -315,12 +372,23 @@ func (l *Local) streamOn(addr string, proto model.Protocol) (streamRetargeter, r
 	return nil, ruleKey{}, false
 }
 
-// streamRetargeter is a stream forwarder whose upstream and whitelist can
-// be swapped without closing the listener.
+// streamRetargeter is a stream forwarder whose upstream can be swapped
+// without closing the listener.
 type streamRetargeter interface {
 	forwarder
 	setUpstream(string)
 	setWhitelist([]*net.IPNet)
+}
+
+// webOn reports whether an HTTP or HTTPS server is serving an address, so
+// the caller knows the port cannot be bound until that server lets go.
+func (l *Local) webOn(addr string) bool {
+	for k := range l.running {
+		if k.listen == addr && (k.proto == model.HTTP || k.proto == model.HTTPS) {
+			return true
+		}
+	}
+	return false
 }
 
 // applyRedirects starts or keeps the port-80 listener that sends plain
