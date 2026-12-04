@@ -90,7 +90,11 @@ func Parse(conf string) ([]model.Mapping, error) {
 			}
 			continue
 		case strings.HasPrefix(line, "return 301"):
-			if current != nil {
+			// Only the redirect block the generator writes is a marker:
+			// that one stands in the server block itself. A return inside
+			// a location is one of the rule's own extra directives, and
+			// reading it as the marker would drop the rule entirely.
+			if current != nil && depth == 0 && inHTTP {
 				current.RedirectHTTP = true
 				redirect = true
 			}

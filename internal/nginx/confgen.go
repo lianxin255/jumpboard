@@ -34,15 +34,142 @@ func safePort(p int) int {
 	return p
 }
 
-// renderExtra indents the user's extra directives, dropping blank lines.
-func renderExtra(extra, indent string) []string {
+// extraAllowedPrefixes are the directive families a rule's extra
+// directives may use: proxy and client tuning, compression, headers and
+// connection limits. The field is for settings inside the block, so a
+// directive that shapes the rule instead — where it listens, who may
+// reach it, what it serves, which block opens, where a file is read from
+// — is not one of these and is dropped.
+var extraAllowedPrefixes = []string{
+	"proxy_", "client_", "gzip", "add_header", "keepalive_", "limit_",
+}
+
+// extraAllowedNames are the allowed directives with no prefix above.
+var extraAllowedNames = map[string]bool{
+	"send_timeout": true,
+	"tcp_nodelay":  true,
+	"tcp_nopush":   true,
+}
+
+// extraDeniedNames are matched by a prefix above but still shape the rule:
+// proxy_pass sets what the rule forwards to.
+var extraDeniedNames = map[string]bool{"proxy_pass": true}
+
+// extraAllowed reports whether a directive name may appear in a rule's
+// extra directives.
+func extraAllowed(name string) bool {
+	if name == "" || extraDeniedNames[name] {
+		return false
+	}
+	for _, p := range extraAllowedPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return extraAllowedNames[name]
+}
+
+// scanExtra walks one line and reports where an unquoted comment starts,
+// and whether the line stays inside one directive: no brace, no backslash
+// that would escape the semicolon, no control character, no unclosed
+// quote.
+func scanExtra(s string) (comment int, ok bool) {
+	comment = -1
+	var quote rune
+	for i, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '"' || r == '\'':
+			quote = r
+		case r == '#':
+			return i, true
+		case r == '{' || r == '}' || r == '\\' || (r < 0x20 && r != '\t') || r == 0x7f:
+			return -1, false
+		}
+	}
+	return -1, quote == 0
+}
+
+// splitExtra splits a directive body into its name and its value.
+func splitExtra(body string) (name, value string) {
+	if i := strings.IndexAny(body, " \t"); i >= 0 {
+		return body[:i], strings.TrimSpace(body[i:])
+	}
+	return body, ""
+}
+
+// cleanExtraLine returns the line to write for one extra directive, and
+// false when the line is not a setting this field may hold.
+func cleanExtraLine(line string) (string, bool) {
+	t := strings.TrimSpace(line)
+	if t == "" {
+		return "", false
+	}
+	comment, ok := scanExtra(t)
+	if !ok {
+		return "", false
+	}
+	if comment >= 0 {
+		t = strings.TrimSpace(t[:comment])
+	}
+	if t == "" || !strings.HasSuffix(t, ";") {
+		return "", false
+	}
+	name, value := splitExtra(strings.TrimSuffix(t, ";"))
+	if !extraAllowed(name) || value == "" || strings.Contains(value, ";") {
+		return "", false
+	}
+	return t, true
+}
+
+// Dropped is an extra directive the generator did not write, and the rule
+// it belonged to.
+type Dropped struct {
+	Rule string
+	Line string
+}
+
+// DroppedLines reports the extra directives of one rule that the generator
+// would leave out, so the form can say so when the rule is saved.
+func DroppedLines(m model.Mapping) []Dropped {
+	if strings.TrimSpace(m.ExtraDirectives) == "" {
+		return nil
+	}
+	var dropped []Dropped
+	renderExtra(m.Name, m.ExtraDirectives, "", &dropped)
+	return dropped
+}
+
+// renderExtra renders the user's extra directives inside their block, and
+// reports the ones it left out so the caller can say so.
+//
+// A line that is not one setting is dropped rather than trusted: a line
+// that closes the block, opens another one, adds a listen or a return
+// would turn into configuration of its own, which the exported nginx.conf
+// would then run. Blank lines and comments say nothing to write and are
+// skipped without a report.
+func renderExtra(rule, extra, indent string, dropped *[]Dropped) []string {
 	if strings.TrimSpace(extra) == "" {
 		return nil
 	}
 	var out []string
 	for _, line := range strings.Split(extra, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			out = append(out, indent+t)
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		if comment, _ := scanExtra(t); comment == 0 {
+			continue
+		}
+		if clean, ok := cleanExtraLine(t); ok {
+			out = append(out, indent+clean)
+			continue
+		}
+		if dropped != nil {
+			*dropped = append(*dropped, Dropped{Rule: rule, Line: t})
 		}
 	}
 	return out
@@ -141,7 +268,7 @@ func mapHeader(name string) []string {
 }
 
 // renderTCP renders a stream server forwarding a TCP port.
-func renderTCP(m model.Mapping, whitelist []string) []string {
+func renderTCP(m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
 	listen := safePort(m.ListenPort)
 	if listen == 0 {
 		return nil
@@ -151,13 +278,13 @@ func renderTCP(m model.Mapping, whitelist []string) []string {
 		fmt.Sprintf("    listen %d;", listen))
 	out = append(out, renderWhitelist(whitelist, "    ")...)
 	out = append(out, fmt.Sprintf("    proxy_pass %s:%d;", sanitize(m.UpstreamHost), m.UpstreamPort))
-	out = append(out, renderExtra(m.ExtraDirectives, "    ")...)
+	out = append(out, renderExtra(m.Name, m.ExtraDirectives, "    ", dropped)...)
 	out = append(out, "  }")
 	return out
 }
 
 // renderUDP renders a stream server forwarding a UDP port.
-func renderUDP(m model.Mapping, whitelist []string) []string {
+func renderUDP(m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
 	listen := safePort(m.ListenPort)
 	if listen == 0 {
 		return nil
@@ -166,13 +293,13 @@ func renderUDP(m model.Mapping, whitelist []string) []string {
 	out = append(out, fmt.Sprintf("    listen %d udp;", listen))
 	out = append(out, renderWhitelist(whitelist, "    ")...)
 	out = append(out, fmt.Sprintf("    proxy_pass %s:%d;", sanitize(m.UpstreamHost), m.UpstreamPort))
-	out = append(out, renderExtra(m.ExtraDirectives, "    ")...)
+	out = append(out, renderExtra(m.Name, m.ExtraDirectives, "    ", dropped)...)
 	out = append(out, "  }")
 	return out
 }
 
 // renderHTTP renders a plain HTTP reverse proxy.
-func renderHTTP(m model.Mapping, whitelist []string) []string {
+func renderHTTP(m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
 	port := safePort(m.ListenPort)
 	if port == 0 {
 		port = 80
@@ -190,13 +317,13 @@ func renderHTTP(m model.Mapping, whitelist []string) []string {
 	out = append(out, renderWhitelist(whitelist, "      ")...)
 	out = append(out, renderProxyPass(m, path, "      "))
 	out = append(out, renderProxyDirectives(m, "      ")...)
-	out = append(out, renderExtra(m.ExtraDirectives, "      ")...)
+	out = append(out, renderExtra(m.Name, m.ExtraDirectives, "      ", dropped)...)
 	out = append(out, "    }", "  }")
 	return out
 }
 
 // renderHTTPS renders a TLS reverse proxy, with an optional HTTP redirect.
-func renderHTTPS(m model.Mapping, whitelist []string) []string {
+func renderHTTPS(m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
 	path := sanitize(m.ListenPath)
 	if path == "" {
 		path = "/"
@@ -234,7 +361,7 @@ func renderHTTPS(m model.Mapping, whitelist []string) []string {
 	out = append(out, renderWhitelist(whitelist, "      ")...)
 	out = append(out, renderProxyPass(m, path, "      "))
 	out = append(out, renderProxyDirectives(m, "      ")...)
-	out = append(out, renderExtra(m.ExtraDirectives, "      ")...)
+	out = append(out, renderExtra(m.Name, m.ExtraDirectives, "      ", dropped)...)
 	out = append(out, "    }", "  }")
 	return out
 }
@@ -245,6 +372,15 @@ func renderHTTPS(m model.Mapping, whitelist []string) []string {
 // with -p, so that neither backslashes nor non-ASCII characters in the
 // install path reach nginx.
 func Generate(mappings []model.Mapping, opts GenOptions) string {
+	conf, _ := GenerateReport(mappings, opts)
+	return conf
+}
+
+// GenerateReport builds the configuration and reports the extra
+// directives it left out, so a caller that writes or applies the file can
+// say which lines will not be there.
+func GenerateReport(mappings []model.Mapping, opts GenOptions) (string, []Dropped) {
+	var dropped []Dropped
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -302,13 +438,13 @@ func Generate(mappings []model.Mapping, opts GenOptions) string {
 		if len(http) > 0 {
 			lines = append(lines, "  # ---------- HTTP server 块 ----------")
 			for _, m := range http {
-				lines = append(lines, renderHTTP(m, opts.WhitelistIPs)...)
+				lines = append(lines, renderHTTP(m, opts.WhitelistIPs, &dropped)...)
 			}
 		}
 		if len(https) > 0 {
 			lines = append(lines, "  # ---------- HTTPS server 块 ----------")
 			for _, m := range https {
-				lines = append(lines, renderHTTPS(m, opts.WhitelistIPs)...)
+				lines = append(lines, renderHTTPS(m, opts.WhitelistIPs, &dropped)...)
 			}
 		}
 		lines = append(lines, "}", "")
@@ -321,26 +457,32 @@ func Generate(mappings []model.Mapping, opts GenOptions) string {
 			"  access_log logs/stream_access.log stream;",
 		)
 		for _, m := range tcp {
-			lines = append(lines, renderTCP(m, opts.WhitelistIPs)...)
+			lines = append(lines, renderTCP(m, opts.WhitelistIPs, &dropped)...)
 		}
 		for _, m := range udp {
-			lines = append(lines, renderUDP(m, opts.WhitelistIPs)...)
+			lines = append(lines, renderUDP(m, opts.WhitelistIPs, &dropped)...)
 		}
 		lines = append(lines, "}", "")
 	}
 
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), dropped
 }
 
 // HumanizeListen renders a mapping's public side for the UI: ":9000" for
 // stream mappings, "git.example.com:80" for HTTP ones.
+//
+// The port shown is the port the configuration and the engine use: the
+// rule's own, and only the protocol's default when the user left it empty.
+// Showing 443 for a rule listening on 8443 would put the wrong address on
+// the clipboard.
 func HumanizeListen(m model.Mapping) string {
 	port := m.ListenPort
-	if port == 0 && m.IsHTTP() {
-		port = 80
-	}
-	if m.Protocol == model.HTTPS {
-		port = 443
+	if port == 0 {
+		if m.Protocol == model.HTTPS {
+			port = 443
+		} else if m.Protocol == model.HTTP {
+			port = 80
+		}
 	}
 	if m.ServerNames != "" {
 		return m.ServerNames + ":" + strconv.Itoa(port)

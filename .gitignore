@@ -18,3 +18,6 @@ cov.out
 mygo-update.key
 
 .zcode-site/
+
+# rapid writes failing inputs here
+internal/*/testdata/rapid/

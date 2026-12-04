@@ -441,7 +441,18 @@ func (a *App) SaveForm() error {
 	a.formPortFix = 0
 	a.mu.Unlock()
 	a.CloseForm()
-	a.setStatus(fmt.Sprintf("已保存「%s」，点“应用配置”后生效", m.Name), false)
+	// A saved rule whose extra directives the generator will leave out says
+	// so now, not only after an apply the user may not reach today.
+	if dropped := nginx.DroppedLines(m); len(dropped) > 0 {
+		lines := make([]string, 0, len(dropped))
+		for _, d := range dropped {
+			lines = append(lines, d.Line)
+		}
+		a.setStatus(fmt.Sprintf("已保存「%s」，但 %d 行额外指令不会被写入配置：%s",
+			m.Name, len(lines), strings.Join(lines, "、")), false)
+	} else {
+		a.setStatus(fmt.Sprintf("已保存「%s」，点“应用配置”后生效", m.Name), false)
+	}
 	a.markDirty()
 	return nil
 }
@@ -767,7 +778,8 @@ func (a *App) Apply() error {
 
 	// A snapshot keeps the configuration the rules describe, so that it can
 	// be exported to a real nginx or compared later.
-	conf := nginx.Generate(spec.Mappings, nginx.GenOptions{WhitelistIPs: spec.WhitelistIPs})
+	conf, dropped := nginx.GenerateReport(spec.Mappings, nginx.GenOptions{WhitelistIPs: spec.WhitelistIPs})
+	a.reportDropped(dropped)
 	_ = a.Store.AddSnapshot(conf, "apply")
 	_ = a.Store.TrimSnapshots(50)
 	// The export is written for anyone who wants the same rules in nginx.
@@ -966,12 +978,39 @@ func (a *App) NginxExportOrEmpty() string {
 }
 
 func (a *App) NginxExport() (string, int, error) {
+	conf, n, _, err := a.NginxExportReport()
+	return conf, n, err
+}
+
+// NginxExportReport is NginxExport plus the extra directives the export
+// leaves out, for the caller that tells the user which lines are missing.
+func (a *App) NginxExportReport() (string, int, []nginx.Dropped, error) {
 	spec, err := a.Spec()
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
-	conf := nginx.Generate(spec.Mappings, nginx.GenOptions{WhitelistIPs: spec.WhitelistIPs})
-	return conf, len(spec.Mappings), nil
+	conf, dropped := nginx.GenerateReport(spec.Mappings, nginx.GenOptions{WhitelistIPs: spec.WhitelistIPs})
+	return conf, len(spec.Mappings), dropped, nil
+}
+
+// reportDropped appends the extra directives the generator left out to the
+// apply warning, so a line the user wrote is never dropped silently.
+func (a *App) reportDropped(dropped []nginx.Dropped) {
+	if len(dropped) == 0 {
+		return
+	}
+	msgs := make([]string, 0, len(dropped))
+	for _, d := range dropped {
+		msgs = append(msgs, fmt.Sprintf("「%s」的 %s 不会被写入配置（仅支持代理调优类指令）", d.Rule, d.Line))
+		a.Log.Warn("额外指令被忽略：%s %s", d.Rule, d.Line)
+	}
+	a.mu.Lock()
+	if a.applyWarn == "" {
+		a.applyWarn = strings.Join(msgs, "；")
+	} else {
+		a.applyWarn += "；" + strings.Join(msgs, "；")
+	}
+	a.mu.Unlock()
 }
 
 // Import replaces the active scene's rules with a backup's.

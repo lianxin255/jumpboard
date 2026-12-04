@@ -90,7 +90,7 @@ func (v *View) importBackupAsWorkspace() {
 // wants to run them on a real nginx.
 func (v *View) exportNginx() {
 	a := v.App
-	conf, n, err := a.NginxExport()
+	conf, n, dropped, err := a.NginxExportReport()
 	if err != nil {
 		a.Fail("导出失败：%v", err)
 		return
@@ -108,6 +108,10 @@ func (v *View) exportNginx() {
 	}
 	if err := a.WriteExportFile(path, []byte(conf)); err != nil {
 		a.Fail("写入失败：%v", err)
+		return
+	}
+	if len(dropped) > 0 {
+		a.Info("已导出 %d 条规则的 nginx 配置，%d 行额外指令未写入（仅支持代理调优类指令）", n, len(dropped))
 		return
 	}
 	a.Info("已导出 %d 条规则的 nginx 配置", n)
