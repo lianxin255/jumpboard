@@ -2,7 +2,6 @@ package engine
 
 import (
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,12 +50,8 @@ func hostWireUpstream(t *testing.T) (*httptest.Server, *wireRequest) {
 // 与 Local 的通配地址监听一致，避免 IPv4 专用端口与双栈监听冲突。
 func proxyWirePort(t *testing.T) int {
 	t.Helper()
-	listener, err := net.Listen("tcp", ":0")
+	port, err := testTCPPort()
 	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return port

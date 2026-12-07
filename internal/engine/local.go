@@ -131,8 +131,9 @@ func (l *Local) Stop() error {
 // while the previous rules keep running. The second, which cannot fail, then
 // switches the rules that are kept: a stream listener that stays on its port
 // is retargeted and given the current whitelist in place, and an HTTP port
-// that is already serving is closed and rebound. Only after that are the
-// listeners no longer wanted closed.
+// that is already serving keeps its server when what it serves is unchanged,
+// and is closed and rebound otherwise. Only after that are the listeners no
+// longer wanted closed.
 //
 // Rules whose listen address and upstream are unchanged are left alone,
 // which keeps an apply from dropping live connections — the app applies
@@ -262,12 +263,31 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		res.Started = append(res.Started, key.listen)
 	}
 
-	// Phase two: the HTTP and HTTPS ports already serving. The old listener
-	// has to go before the new one can bind the same port. This is the one
-	// step that can still fail after something was given up; it runs before
-	// any stream rule is switched, so that costs one port's listener and
-	// not the whole apply.
+	// Phase two: the HTTP and HTTPS ports already serving. A port whose
+	// server would serve exactly what it serves now keeps it, so an edit
+	// elsewhere in the table does not drop the connections this port is
+	// carrying. Anything else has to go first: the old listener has to let
+	// go before the new one can bind the same port. This is the one step
+	// that can still fail after something was given up; it runs before any
+	// stream rule is switched, so that costs one port's listener and not
+	// the whole apply.
 	for _, p := range held {
+		wantCfg := webConfigFor(p.proto, p.routes, spec, l.access)
+		var keptKey ruleKey
+		var kept *httpForwarder
+		for k, old := range l.running {
+			if k.listen != p.key.listen || (k.proto != model.HTTP && k.proto != model.HTTPS) {
+				continue
+			}
+			if f, ok := old.(*httpForwarder); ok && f.config.same(wantCfg) {
+				keptKey, kept = k, f
+			}
+		}
+		if kept != nil {
+			want[keptKey] = true
+			next[keptKey] = kept
+			continue
+		}
 		for k, old := range l.running {
 			if k.listen == p.key.listen && (k.proto == model.HTTP || k.proto == model.HTTPS) {
 				want[k] = true
@@ -649,49 +669,70 @@ func (l *Local) Check(spec Spec) error {
 
 	// Each port is bound once, and left to whoever holds it while the
 	// check runs.
-	seen := map[string]string{}
+	//
+	// The two questions a rule asks of a port are the ones Apply asks: which
+	// rules can share it, and whether a running listener of this engine
+	// already answers there. Both are answered with the same predicates
+	// Apply uses, so that what passes here cannot fail there.
+	streams := map[string]string{}
+	web := map[string]webPort{}
 	for _, m := range spec.Mappings {
-		proto := "tcp"
-		if m.Protocol == model.UDP {
-			proto = "udp"
-		}
 		addr := listenAddr(m.ListenPort)
-		if other, dup := seen[proto+addr]; dup {
-			return fmt.Errorf("「%s」和「%s」都监听 %s", other, m.Name, addr)
-		}
-		seen[proto+addr] = m.Name
-
-		// An HTTP and an HTTPS rule cannot share a port either.
 		if m.Protocol.IsStream() {
-			if other, dup := seen["webtcp"+addr]; dup {
+			// A stream rule owns the port for its own family: TCP shares
+			// with HTTP and HTTPS, UDP shares with nothing but itself.
+			family := "tcp"
+			if m.Protocol == model.UDP {
+				family = "udp"
+			}
+			if other, dup := streams[family+addr]; dup {
 				return fmt.Errorf("「%s」和「%s」都监听 %s", other, m.Name, addr)
 			}
-			seen["stream"+addr] = m.Name
-		} else {
-			if other, dup := seen["stream"+addr]; dup {
-				return fmt.Errorf("「%s」和「%s」都监听 %s", other, m.Name, addr)
+			if other, dup := web[addr]; dup && family == "tcp" {
+				return fmt.Errorf("「%s」和「%s」都监听 %s", other.name, m.Name, addr)
 			}
-			if other, dup := seen["webtcp"+addr]; dup {
-				return fmt.Errorf("「%s」和「%s」都监听 %s", other, m.Name, addr)
-			}
-			seen["webtcp"+addr] = m.Name
-		}
+			streams[family+addr] = m.Name
 
-		if proto == "udp" {
-			// A port this engine already holds is not "taken" in the sense
-			// the check means: the question is whether applying would
-			// work, and reapplying a running rule always does.
-			if l.holds(addr, proto) {
+			// A port this engine already holds for this protocol is not
+			// "taken" in the sense the check means: the question is whether
+			// applying would work, and reapplying a running rule always
+			// does. A listener of another protocol does not count — Apply
+			// would have to bind over it, and cannot.
+			if l.streamHeld(addr, m.Protocol) {
 				continue
 			}
-			pc, err := net.ListenPacket("udp", addr)
-			if err != nil {
-				return &ErrBind{Port: m.ListenPort, Proto: "UDP", Err: err}
+			if family == "udp" {
+				pc, err := net.ListenPacket("udp", addr)
+				if err != nil {
+					return &ErrBind{Port: m.ListenPort, Proto: "UDP", Err: err}
+				}
+				_ = pc.Close()
+				continue
 			}
-			_ = pc.Close()
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				return &ErrBind{Port: m.ListenPort, Proto: "TCP", Err: err}
+			}
+			_ = ln.Close()
 			continue
 		}
-		if l.holds(addr, "tcp") {
+
+		// Several web rules share a port and are told apart by host and
+		// path, so they are not duplicates of one another. The port still
+		// serves one protocol: an HTTP and an HTTPS rule on it would leave
+		// one of them running as plain HTTP, so that is refused here.
+		if other, dup := web[addr]; dup {
+			if other.proto != m.Protocol {
+				return fmt.Errorf("「%s」和「%s」都监听 %s", other.name, m.Name, addr)
+			}
+			continue
+		}
+		if other, dup := streams["tcp"+addr]; dup {
+			return fmt.Errorf("「%s」和「%s」都监听 %s", other, m.Name, addr)
+		}
+		web[addr] = webPort{name: m.Name, proto: m.Protocol}
+
+		if l.webHeld(addr) {
 			continue
 		}
 		ln, err := net.Listen("tcp", addr)
@@ -703,23 +744,27 @@ func (l *Local) Check(spec Spec) error {
 	return nil
 }
 
-// holds reports whether this engine already listens on an address, which
-// the preflight must not count as someone else's port.
-func (l *Local) holds(addr, proto string) bool {
+// webPort is one port's web rules, as the check counts them: the name of
+// the first rule seen there, and the protocol it serves.
+type webPort struct {
+	name  string
+	proto model.Protocol
+}
+
+// streamHeld reports whether a running stream listener of this engine
+// already answers on the address, which is what makes Apply skip binding it.
+func (l *Local) streamHeld(addr string, proto model.Protocol) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for k := range l.running {
-		if k.listen != addr {
-			continue
-		}
-		if proto == "udp" && k.proto == model.UDP {
-			return true
-		}
-		if proto == "tcp" && k.proto != model.UDP {
-			return true
-		}
-	}
-	return false
+	_, _, ok := l.streamOn(addr, proto)
+	return ok
+}
+
+// webHeld is the same question for a web port.
+func (l *Local) webHeld(addr string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.webOn(addr)
 }
 
 // RuleState reports whether the rule of a mapping is listening, and why

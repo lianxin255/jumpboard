@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,14 +30,98 @@ type httpForwarder struct {
 	port  int
 	proto model.Protocol
 	idle  time.Duration
-	// routesMu guards routes, which a later Apply replaces by handing the
-	// forwarder a fresh table on the same port.
+	// config is what the server was started to serve. An apply that would
+	// produce the same config on this port keeps the server instead of
+	// closing and rebinding it, so an edit elsewhere in the table does not
+	// drop the connections this port is carrying.
+	config webConfig
+	// routesMu guards routes, which stats reads while the server's own
+	// goroutines may be done with it.
 	routesMu sync.Mutex
 	routes   []route
 	conns    atomic.Int64
 	active   atomic.Int32
 	closing  atomic.Bool
 	started  time.Time
+}
+
+// webConfig is what a port's server serves and how. Two applies that
+// produce the same value on the same port answer every request the same
+// way, which is what makes keeping the running server safe.
+type webConfig struct {
+	proto     model.Protocol
+	idle      time.Duration
+	dial      time.Duration
+	whitelist string
+	// access is the log the server writes to; a different one would
+	// otherwise be silently ignored by a server that kept running.
+	access *accessLog
+	routes []webRouteKey
+}
+
+// webRouteKey is one route's share of the configuration: the fields that
+// decide where a request goes and how it is answered.
+type webRouteKey struct {
+	id        string
+	name      string
+	names     string
+	path      string
+	upstream  string
+	certStamp string
+	keyStamp  string
+	redirect  bool
+	extra     string
+	mode      model.ProxyMode
+	headers   string
+	passURL   string
+}
+
+// certStamp fingerprints a certificate file by what a rotation changes
+// without touching the rule: its size and modification time. A port whose
+// files are the same keeps its server; one whose files changed is rebuilt,
+// so a rotated certificate takes effect on the next apply.
+func certStamp(path string) string {
+	if path == "" {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "unreadable:" + path
+	}
+	return fmt.Sprintf("%d/%d", info.Size(), info.ModTime().UnixNano())
+}
+
+// webConfigFor is the configuration startHTTPForwarder would serve with
+// these inputs. It leaves out what only the table and the health checker
+// write — status, timestamps, order, group — so that those alone never cost
+// a port its connections.
+func webConfigFor(proto model.Protocol, routes []route, spec Spec, access *accessLog) webConfig {
+	cfg := webConfig{
+		proto:     proto,
+		idle:      spec.IdleTimeout,
+		dial:      spec.DialTimeout,
+		whitelist: strings.Join(spec.WhitelistIPs, "\x00"),
+		access:    access,
+		routes:    make([]webRouteKey, 0, len(routes)),
+	}
+	for _, r := range routes {
+		m := r.mapping
+		cfg.routes = append(cfg.routes, webRouteKey{
+			id: m.ID, name: m.Name,
+			names: m.ServerNames, path: r.path,
+			upstream:  net.JoinHostPort(m.UpstreamHost, fmt.Sprint(m.UpstreamPort)),
+			certStamp: certStamp(m.TLSCertPath), keyStamp: certStamp(m.TLSKeyPath),
+			redirect: m.RedirectHTTP, extra: m.ExtraDirectives,
+			mode: m.ProxyMode, headers: m.ProxyHeaders, passURL: m.ProxyPassURL,
+		})
+	}
+	return cfg
+}
+
+// same reports whether two configurations serve a port identically.
+func (c webConfig) same(o webConfig) bool {
+	return c.proto == o.proto && c.idle == o.idle && c.dial == o.dial &&
+		c.whitelist == o.whitelist && c.access == o.access && slices.Equal(c.routes, o.routes)
 }
 
 func (f *httpForwarder) key() ruleKey {
@@ -105,9 +190,10 @@ type route struct {
 	transport *http.Transport
 }
 
-// ruleTraffic is a rule's counters. They start at zero with every apply,
-// which is when a port's server is rebuilt — the same lifetime the
-// forwarder's connection counters have.
+// ruleTraffic is a rule's counters. They live as long as the port's server:
+// a rebuild starts them at zero, and an apply that keeps the server keeps
+// them counting — the same lifetime the forwarder's connection counters
+// have.
 type ruleTraffic struct {
 	// in counts request bodies: what clients sent through the rule.
 	in atomic.Int64
@@ -225,7 +311,8 @@ func startHTTPForwarder(port int, proto model.Protocol, routes []route, spec Spe
 		ln = tls.NewListener(ln, cfg)
 	}
 
-	f := &httpForwarder{port: port, proto: proto, idle: spec.IdleTimeout, ln: ln, started: time.Now(), routes: routes}
+	f := &httpForwarder{port: port, proto: proto, idle: spec.IdleTimeout, ln: ln, started: time.Now(), routes: routes,
+		config: webConfigFor(proto, routes, spec, access)}
 	if f.idle == 0 {
 		f.idle = 5 * time.Minute
 	}
@@ -299,7 +386,7 @@ func tlsConfigFor(routes []route) (*tls.Config, error) {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			name := strings.ToLower(strings.TrimSuffix(hello.ServerName, "."))
+			name := hostName(hello.ServerName)
 			if c, ok := certs[name]; ok {
 				return c, nil
 			}
@@ -324,12 +411,20 @@ func tlsConfigFor(routes []route) (*tls.Config, error) {
 	}, nil
 }
 
+// hostName normalizes a name for comparison: lower case, and without the
+// trailing dots of an absolute name. "a.com." and "a.com.." are the same
+// name to a client, so they have to be the same name here.
+func hostName(s string) string {
+	return strings.TrimRight(strings.ToLower(s), ".")
+}
+
 // splitNames turns a server_name value into its names.
 func splitNames(s string) []string {
 	fields := strings.Fields(s)
 	out := make([]string, 0, len(fields))
 	for _, f := range fields {
-		f = strings.ToLower(strings.TrimSuffix(f, "."))
+		f = hostName(f)
+		// A field that was nothing but dots names no host.
 		if f != "" && f != "_" {
 			out = append(out, f)
 		}
@@ -352,7 +447,7 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host := strings.ToLower(strings.TrimSuffix(stripPort(r.Host), "."))
+	host := hostName(stripPort(r.Host))
 	best := -1
 	for i := range rt.routes {
 		rte := &rt.routes[i]

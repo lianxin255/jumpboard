@@ -15,46 +15,26 @@ import (
 // freePort returns a port nothing listens on right now.
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", ":0")
+	port, err := testTCPPort()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return port
 }
 
 // freeUDPPort returns a port a UDP rule can listen on.
 //
-// freePort's TCP probe is not proof for UDP: Windows reserves Hyper-V's
-// port ranges per protocol, so a port the TCP probe took freely can be
-// one UDP is forbidden to touch, and the apply dies with "an attempt was
-// made to access a socket in a way forbidden". Here the port is picked
-// by a UDP bind of its own — the OS hands out nothing from an excluded
-// range — and proven by binding it a second time after the first socket
-// closed, so a stray grabber in between earns a fresh pick instead of a
-// failed test.
+// The UDP probe is its own: Windows reserves Hyper-V's port ranges per
+// protocol, so a port the TCP probe took freely can be one UDP is
+// forbidden to touch, and the apply dies with "an attempt was made to
+// access a socket in a way forbidden".
 func freeUDPPort(t *testing.T) int {
 	t.Helper()
-	for try := 0; try < 10; try++ {
-		c, err := net.ListenPacket("udp", ":0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := c.LocalAddr().(*net.UDPAddr).Port
-		if err := c.Close(); err != nil {
-			t.Fatal(err)
-		}
-		p, err := net.ListenPacket("udp", ":"+itoa(port))
-		if err != nil {
-			continue // taken between the two binds: another pick is cheap
-		}
-		if err := p.Close(); err != nil {
-			t.Fatal(err)
-		}
-		return port
+	port, err := testUDPPort()
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("no UDP port stayed free through a rebind")
-	return 0
+	return port
 }
 
 // upstream starts an HTTP server that answers with its own name.
