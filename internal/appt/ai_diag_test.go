@@ -3,6 +3,7 @@ package appt
 import (
 	"encoding/json"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -76,15 +77,23 @@ func heldPort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// sparePort returns a port the OS currently has free.
+// sparePort returns a port the OS currently has free. It draws below the
+// ephemeral range: a port the kernel just handed out can be handed to
+// another process before the caller re-listens on it, which flaked the
+// conflict tests.
 func sparePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
+	for i := 0; i < 50; i++ {
+		port := 1024 + rand.IntN(31000)
+		l, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+		if err != nil {
+			continue
+		}
+		_ = l.Close()
+		return port
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("could not find a free port")
+	return 0
 }
 
 // TestDiagnoseFailureAssemblesContext pins what the diagnosis is built
