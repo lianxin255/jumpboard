@@ -71,8 +71,7 @@ func (v *View) formDialog(c *ui.Context, t Tokens, editing *model.Mapping, f app
 	// name in the section ink with a hair rule carrying the line to the
 	// dialog's edge — a fieldset's legend, so a long form reads as parts
 	// rather than one column of fields. The rule grows into the space the
-	// name leaves, and the heading keeps its natural height, which the
-	// formHeight estimate already counts.
+	// name leaves, and the heading keeps its natural height.
 	groupHead := func(label string) {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, label).FontSize(NoteSize).Bold().TextColor(t.FG2)
@@ -118,179 +117,183 @@ func (v *View) formDialog(c *ui.Context, t Tokens, editing *model.Mapping, f app
 			ui.Text(c, f.Protocol).FontSize(CaptionSize).TextColor(t.Muted)
 		})
 
-		// The scroll view fills a box of a fixed height: a modal
-		// stretches its children, so the box, not the view itself,
-		// is what bounds the form. A short form stays short and a
-		// long one (HTTPS with every field) scrolls.
-		ui.Box(c).Height(formHeight(f, windowHeight(c))).Clip().Children(func() {
-			ui.Scroll(c).Fill().Children(func() {
-				ui.Column(c).Gap(16).Children(func() {
+		// The scroll view is as tall as the form it holds. Laid out without a
+		// height of its own it takes its content's height, so the dialog grows
+		// and shrinks with the fields it shows, in the frame they appear in:
+		// nothing is estimated, and nothing is measured first and corrected a
+		// frame later, so the height never jumps.
+		//
+		// A window too short for the form is the dialog's own MaxHeight's to
+		// stop (dialog, in primitives.go): the panel fills the room it leaves,
+		// and the scroll view, the one child that can give up height, takes
+		// what is left of it and scrolls, title and footer intact.
+		ui.Scroll(c).Children(func() {
+			ui.Column(c).Gap(16).Children(func() {
 
-					// The name and its group share a row: the group is
-					// the name's qualifier, a label beside a label. The
-					// groups already in use suggest themselves, the way
-					// the upstream hosts do.
-					ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-						fld("名称", "Name", func() {
-							ui.TextInput(c, &f.Name).AutoFocus().Placeholder("例如：内网 MySQL").Grow(1)
-						}).Grow(1)
-						fld("分组", "", func() {
-							ui.Autocomplete(c, &f.Group, v.App.GroupSuggestions()).
-								Placeholder("可选，如 数据库").Width(220)
-						})
+				// The name and its group share a row: the group is
+				// the name's qualifier, a label beside a label. The
+				// groups already in use suggest themselves, the way
+				// the upstream hosts do.
+				ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
+					fld("名称", "Name", func() {
+						ui.TextInput(c, &f.Name).AutoFocus().Placeholder("例如：内网 MySQL").Grow(1)
+					}).Grow(1)
+					fld("分组", "", func() {
+						ui.Autocomplete(c, &f.Group, v.App.GroupSuggestions()).
+							Placeholder("可选，如 数据库").Width(220)
 					})
-					ui.Field(c, "协议", func() {
-						protoIdx := appt.ProtocolIndex(f.Protocol)
-						ui.Segmented(c, &protoIdx, appt.ProtocolChoices...).OnChange(func() {
-							f.Protocol = appt.ProtocolChoices[protoIdx]
+				})
+				ui.Field(c, "协议", func() {
+					protoIdx := appt.ProtocolIndex(f.Protocol)
+					ui.Segmented(c, &protoIdx, appt.ProtocolChoices...).OnChange(func() {
+						f.Protocol = appt.ProtocolChoices[protoIdx]
+						a.SetForm(f)
+					})
+				})
+
+				groupHead("转发")
+				ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
+					fld("监听端口", "ListenPort", func() {
+						if isWeb(f.Protocol) {
+							ui.TextInput(c, &f.ListenPort).Placeholder("留空用 80 / 443").Width(180)
+						} else {
+							ui.TextInput(c, &f.ListenPort).Placeholder("9000").Width(180)
+						}
+					})
+					if isWeb(f.Protocol) {
+						fld("server_name", "ServerNames", func() {
+							ui.TextInput(c, &f.ServerNames).Placeholder("git.example.com").Grow(1)
+						})
+					}
+				})
+				// A save that found the port taken comes back with the
+				// nearest free port: one button fills the field, so
+				// "who holds the port" leads to "move to this one"
+				// without retyping or investigating further.
+				if portFix != 0 {
+					port := strconv.Itoa(portFix)
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Textf(c, "或改用 %d：", portFix).FontSize(CaptionSize).TextColor(t.Muted)
+						if ui.Button(c, "改用 "+port).FontSize(CaptionSize).Clicked() {
+							// f is this frame's copy of the form;
+							// the app holds its own. Writing only
+							// the app's would not do: the input
+							// built this frame against f writes f
+							// back over the app's at the frame's
+							// end, and the editor, mid-input, can
+							// still prefer its own text. Both
+							// sides get the port: the app's, and
+							// the copy the next frame builds from.
+							f.ListenPort = port
+							a.UseFormPortFix()
+							a.SetForm(f)
+						}
+						if ui.Button(c, "忽略").FontSize(CaptionSize).Clicked() {
+							a.ClearFormPortFix()
+						}
+					})
+				}
+				ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
+					if isWeb(f.Protocol) {
+						fld("location 路径", "", func() {
+							ui.TextInput(c, &f.ListenPath).Placeholder("/").Width(140)
+						})
+					}
+					// Host and port on one line, the way an address
+					// is written. Each keeps its own label: two
+					// controls in one field have to say which is
+					// which, to a screen reader and to the tests.
+					ui.Field(c, "上游地址", func() {
+						ui.Row(c).Gap(8).Children(func() {
+							// The host is the form's most repetitive
+							// typing: an internal network has a handful
+							// of servers, so the ones already in use
+							// suggest themselves here.
+							e := ui.Autocomplete(c, &f.UpstreamHost, v.App.UpstreamHostSuggestions()).
+								Label("上游主机").Placeholder("192.168.1.10")
+							if msg := errs["UpstreamHost"]; msg != "" {
+								e.Error(msg)
+							}
+							e.Grow(1)
+							e2 := ui.TextInput(c, &f.UpstreamPort).Label("上游端口").Placeholder("3306").Width(90)
+							if msg := errs["UpstreamPort"]; msg != "" {
+								e2.Error(msg)
+							}
+						})
+					}).Grow(1)
+				})
+
+				if isWeb(f.Protocol) {
+					groupHead("反向代理")
+					modeIdx := appt.ProxyModeIndex(f.ProxyMode)
+					ui.Field(c, "代理模式", func() {
+						ui.Segmented(c, &modeIdx, appt.ProxyModes...).OnChange(func() {
+							f.ProxyMode = appt.ProxyModes[modeIdx]
 							a.SetForm(f)
 						})
 					})
+					if f.ProxyMode == appt.ProxyModes[2] {
+						fld("自定义代理头", "", func() {
+							ui.TextArea(c, &f.ProxyHeaders).Lines(3, 8).
+								Placeholder("proxy_set_header Host $host;")
+						})
+					}
+					fld("自定义 proxy_pass", "ProxyPassURL", func() {
+						ui.TextInput(c, &f.ProxyPassURL).Placeholder("留空则用上面的上游地址")
+					})
+				}
 
-					groupHead("转发")
+				if f.Protocol == appt.ProtocolChoices[3] {
+					groupHead("TLS 证书")
 					ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-						fld("监听端口", "ListenPort", func() {
-							if isWeb(f.Protocol) {
-								ui.TextInput(c, &f.ListenPort).Placeholder("留空用 80 / 443").Width(180)
-							} else {
-								ui.TextInput(c, &f.ListenPort).Placeholder("9000").Width(180)
-							}
+						fld("证书文件", "TLSCertPath", func() {
+							ui.TextInput(c, &f.TLSCertPath).Placeholder("/etc/ssl/cert.pem").Grow(1)
+						})
+						fld("私钥文件", "", func() {
+							ui.TextInput(c, &f.TLSKeyPath).Placeholder("/etc/ssl/key.pem").Grow(1)
+						})
+					})
+					ui.Field(c, "HTTP 跳转 HTTPS", func() {
+						CompactSwitch(c, &f.RedirectHTTP).OnChange(func() { a.SetForm(f) })
+					})
+				}
+
+				groupHead("健康检查")
+				ui.Field(c, "启用检查", func() {
+					CompactSwitch(c, &f.HealthCheckEnabled).OnChange(func() { a.SetForm(f) })
+				})
+				if f.HealthCheckEnabled {
+					ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
+						fld("间隔（秒）", "HealthCheckInterval", func() {
+							ui.TextInput(c, &f.HealthCheckInterval).Placeholder("30").Width(140)
 						})
 						if isWeb(f.Protocol) {
-							fld("server_name", "ServerNames", func() {
-								ui.TextInput(c, &f.ServerNames).Placeholder("git.example.com").Grow(1)
+							fld("检查路径", "", func() {
+								ui.TextInput(c, &f.HealthCheckPath).Placeholder("/health").Width(180)
+							})
+							fld("期望状态码", "HealthCheckCode", func() {
+								ui.TextInput(c, &f.HealthCheckCode).Placeholder("200").Width(140)
 							})
 						}
 					})
-					// A save that found the port taken comes back with the
-					// nearest free port: one button fills the field, so
-					// "who holds the port" leads to "move to this one"
-					// without retyping or investigating further.
-					if portFix != 0 {
-						port := strconv.Itoa(portFix)
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Textf(c, "或改用 %d：", portFix).FontSize(CaptionSize).TextColor(t.Muted)
-							if ui.Button(c, "改用 "+port).FontSize(CaptionSize).Clicked() {
-								// f is this frame's copy of the form;
-								// the app holds its own. Writing only
-								// the app's would not do: the input
-								// built this frame against f writes f
-								// back over the app's at the frame's
-								// end, and the editor, mid-input, can
-								// still prefer its own text. Both
-								// sides get the port: the app's, and
-								// the copy the next frame builds from.
-								f.ListenPort = port
-								a.UseFormPortFix()
-								a.SetForm(f)
-							}
-							if ui.Button(c, "忽略").FontSize(CaptionSize).Clicked() {
-								a.ClearFormPortFix()
-							}
-						})
-					}
-					ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-						if isWeb(f.Protocol) {
-							fld("location 路径", "", func() {
-								ui.TextInput(c, &f.ListenPath).Placeholder("/").Width(140)
-							})
+				}
+
+				advHead("额外指令")
+				fld("", "", func() {
+					ui.TextArea(c, &f.ExtraDirectives).Lines(3, 8).
+						Placeholder("proxy_timeout 1h; —— 引擎能识别的指令会生效，其余会在应用时提示")
+				})
+				// Quick inserts for the directives the engine
+				// honors: a click appends one to the box, so the
+				// common cases need no typing.
+				ui.Row(c).Gap(8).Children(func() {
+					for _, chip := range directiveChips {
+						if ui.Button(c, chip.label).FontSize(CaptionSize).
+							Tooltip("插入 " + chip.directive).Clicked() {
+							f.ExtraDirectives = appendDirective(f.ExtraDirectives, chip.directive)
+							a.SetForm(f)
 						}
-						// Host and port on one line, the way an address
-						// is written. Each keeps its own label: two
-						// controls in one field have to say which is
-						// which, to a screen reader and to the tests.
-						ui.Field(c, "上游地址", func() {
-							ui.Row(c).Gap(8).Children(func() {
-								// The host is the form's most repetitive
-								// typing: an internal network has a handful
-								// of servers, so the ones already in use
-								// suggest themselves here.
-								e := ui.Autocomplete(c, &f.UpstreamHost, v.App.UpstreamHostSuggestions()).
-									Label("上游主机").Placeholder("192.168.1.10")
-								if msg := errs["UpstreamHost"]; msg != "" {
-									e.Error(msg)
-								}
-								e.Grow(1)
-								e2 := ui.TextInput(c, &f.UpstreamPort).Label("上游端口").Placeholder("3306").Width(90)
-								if msg := errs["UpstreamPort"]; msg != "" {
-									e2.Error(msg)
-								}
-							})
-						}).Grow(1)
-					})
-
-					if isWeb(f.Protocol) {
-						groupHead("反向代理")
-						modeIdx := appt.ProxyModeIndex(f.ProxyMode)
-						ui.Field(c, "代理模式", func() {
-							ui.Segmented(c, &modeIdx, appt.ProxyModes...).OnChange(func() {
-								f.ProxyMode = appt.ProxyModes[modeIdx]
-								a.SetForm(f)
-							})
-						})
-						if f.ProxyMode == appt.ProxyModes[2] {
-							fld("自定义代理头", "", func() {
-								ui.TextArea(c, &f.ProxyHeaders).Lines(3, 8).
-									Placeholder("proxy_set_header Host $host;")
-							})
-						}
-						fld("自定义 proxy_pass", "ProxyPassURL", func() {
-							ui.TextInput(c, &f.ProxyPassURL).Placeholder("留空则用上面的上游地址")
-						})
 					}
-
-					if f.Protocol == appt.ProtocolChoices[3] {
-						groupHead("TLS 证书")
-						ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-							fld("证书文件", "TLSCertPath", func() {
-								ui.TextInput(c, &f.TLSCertPath).Placeholder("/etc/ssl/cert.pem").Grow(1)
-							})
-							fld("私钥文件", "", func() {
-								ui.TextInput(c, &f.TLSKeyPath).Placeholder("/etc/ssl/key.pem").Grow(1)
-							})
-						})
-						ui.Field(c, "HTTP 跳转 HTTPS", func() {
-							CompactSwitch(c, &f.RedirectHTTP).OnChange(func() { a.SetForm(f) })
-						})
-					}
-
-					groupHead("健康检查")
-					ui.Field(c, "启用检查", func() {
-						CompactSwitch(c, &f.HealthCheckEnabled).OnChange(func() { a.SetForm(f) })
-					})
-					if f.HealthCheckEnabled {
-						ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-							fld("间隔（秒）", "HealthCheckInterval", func() {
-								ui.TextInput(c, &f.HealthCheckInterval).Placeholder("30").Width(140)
-							})
-							if isWeb(f.Protocol) {
-								fld("检查路径", "", func() {
-									ui.TextInput(c, &f.HealthCheckPath).Placeholder("/health").Width(180)
-								})
-								fld("期望状态码", "HealthCheckCode", func() {
-									ui.TextInput(c, &f.HealthCheckCode).Placeholder("200").Width(140)
-								})
-							}
-						})
-					}
-
-					advHead("额外指令")
-					fld("", "", func() {
-						ui.TextArea(c, &f.ExtraDirectives).Lines(3, 8).
-							Placeholder("proxy_timeout 1h; —— 引擎能识别的指令会生效，其余会在应用时提示")
-					})
-					// Quick inserts for the directives the engine
-					// honors: a click appends one to the box, so the
-					// common cases need no typing.
-					ui.Row(c).Gap(8).Children(func() {
-						for _, chip := range directiveChips {
-							if ui.Button(c, chip.label).FontSize(CaptionSize).
-								Tooltip("插入 " + chip.directive).Clicked() {
-								f.ExtraDirectives = appendDirective(f.ExtraDirectives, chip.directive)
-								a.SetForm(f)
-							}
-						}
-					})
 				})
 			})
 		})
@@ -354,65 +357,10 @@ func appendDirective(existing, directive string) string {
 	return trimmed + "\n" + directive
 }
 
-// windowHeight is the room a dialog has: the window's height, or a
-// generous default when the frame is measured before layout.
-func windowHeight(c *ui.Context) float32 {
-	_, h := c.Size()
-	if h <= 0 {
-		return 760
-	}
-	return h
-}
-
 // isWeb reports whether a protocol label is HTTP or HTTPS, the two that
 // reverse-proxy and therefore take the web fields.
 func isWeb(protocol string) bool {
 	return protocol == appt.ProtocolChoices[2] || protocol == appt.ProtocolChoices[3]
-}
-
-// formHeight is how tall the scroll area of the form should be.
-//
-// The toolkit has no "at most the content, at most this" size, so the
-// height is estimated from the fields the form shows. The grid packs two
-// fields to a row, so a row costs one field's height (about 57 DIPs: the
-// label, its gap, and the control) and a group heading about 25.
-//
-// maxHeight is the room the window has for the whole dialog: a modal
-// taller than that pushes its own buttons off screen, where nothing can
-// reach them — the smallest window the app allows must still be able to
-// save.
-func formHeight(f appt.FormValues, maxHeight float32) float32 {
-	const row, head = float32(57), float32(25)
-	h := 2*row + head // name, protocol, the 转发 heading
-	h += row          // listen port, sharing a row with server_name
-	h += row          // upstream, sharing a row with the location path
-	if f.Protocol == appt.ProtocolChoices[3] {
-		h += head + row + row // TLS heading, cert+key row, redirect
-	}
-	if isWeb(f.Protocol) {
-		h += head + row + row // 反向代理 heading, mode, proxy_pass
-		if f.ProxyMode == appt.ProxyModes[2] {
-			h += 3 * row // custom headers, as a text area
-		}
-	}
-	h += head + row // 健康检查 heading and its switch
-	if f.HealthCheckEnabled {
-		h += row // the interval, path, code share a row
-	}
-	h += head + 3*row + row // 额外指令 heading, the box, the chips
-	// Everything but the scroll area: the title row, the live-preview band,
-	// the error line, the divider, the footer, and the dialog's padding.
-	const chrome = 268
-	ceiling := maxHeight - chrome
-	if ceiling < 160 {
-		// A window too short for any form: keep the area usable and let
-		// the dialog overflow rather than vanish.
-		ceiling = 160
-	}
-	if h > ceiling {
-		h = ceiling
-	}
-	return h
 }
 
 // templateDialog lists the templates a new mapping can start from.
