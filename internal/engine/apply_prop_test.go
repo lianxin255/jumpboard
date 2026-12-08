@@ -3,7 +3,6 @@ package engine
 import (
 	"errors"
 	"net"
-	"syscall"
 	"testing"
 	"time"
 
@@ -88,8 +87,12 @@ func propCarriesAnAnswer(up int) bool {
 // fails before a single byte is exchanged; treating that as a violated
 // property would blame the engine for the machine.
 func propStarved(err error) bool {
-	return errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EADDRINUSE) ||
-		errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE)
+	for _, errno := range propStarvedErrnos {
+		if errors.Is(err, errno) {
+			return true
+		}
+	}
+	return false
 }
 
 // propFreeTCPPort returns a port the OS has free right now.

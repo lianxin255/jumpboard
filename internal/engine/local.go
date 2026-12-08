@@ -702,18 +702,14 @@ func (l *Local) Check(spec Spec) error {
 				continue
 			}
 			if family == "udp" {
-				pc, err := net.ListenPacket("udp", addr)
-				if err != nil {
-					return &ErrBind{Port: m.ListenPort, Proto: "UDP", Err: err}
+				if err := probeUDPPort(m.ListenPort); err != nil {
+					return err
 				}
-				_ = pc.Close()
 				continue
 			}
-			ln, err := net.Listen("tcp", addr)
-			if err != nil {
-				return &ErrBind{Port: m.ListenPort, Proto: "TCP", Err: err}
+			if err := probeTCPPort(m.ListenPort); err != nil {
+				return err
 			}
-			_ = ln.Close()
 			continue
 		}
 
@@ -735,11 +731,9 @@ func (l *Local) Check(spec Spec) error {
 		if l.webHeld(addr) {
 			continue
 		}
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			return &ErrBind{Port: m.ListenPort, Proto: "TCP", Err: err}
+		if err := probeTCPPort(m.ListenPort); err != nil {
+			return err
 		}
-		_ = ln.Close()
 	}
 	return nil
 }
@@ -765,6 +759,49 @@ func (l *Local) webHeld(addr string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.webOn(addr)
+}
+
+// probeTCPPort is the check's probe of a TCP port: the address Apply binds,
+// then the IPv4 loopback address, then the IPv4 wildcard. Where the first is
+// the IPv6 wildcard and shares its port with IPv4 (macOS by default), it
+// binds fine while another program holds either of the other two, and IPv4
+// clients reach that program instead of the rule. Only a port this engine
+// does not hold may come here: where the wildcard will not stand next to
+// such a listener, the engine's own is the conflict.
+func probeTCPPort(port int) error {
+	bind := func(network, addr string) error {
+		ln, err := net.Listen(network, addr)
+		if err != nil {
+			return &ErrBind{Port: port, Proto: "TCP", Err: err}
+		}
+		_ = ln.Close()
+		return nil
+	}
+	if err := bind("tcp", listenAddr(port)); err != nil {
+		return err
+	}
+	if err := bind("tcp4", fmt.Sprintf("127.0.0.1:%d", port)); err != nil {
+		return err
+	}
+	return bind("tcp4", listenAddr(port))
+}
+
+// probeUDPPort is the same for a UDP port: the address Apply binds, then the
+// IPv4 loopback address, which a program on the IPv4 wildcard keeps from
+// binding while the wildcard itself still binds.
+func probeUDPPort(port int) error {
+	bind := func(network, addr string) error {
+		pc, err := net.ListenPacket(network, addr)
+		if err != nil {
+			return &ErrBind{Port: port, Proto: "UDP", Err: err}
+		}
+		_ = pc.Close()
+		return nil
+	}
+	if err := bind("udp", listenAddr(port)); err != nil {
+		return err
+	}
+	return bind("udp4", fmt.Sprintf("127.0.0.1:%d", port))
 }
 
 // RuleState reports whether the rule of a mapping is listening, and why
