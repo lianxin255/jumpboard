@@ -2,6 +2,7 @@ package appt
 
 import (
 	"os"
+	"sync"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -13,6 +14,11 @@ import (
 // the property function returns. Building one costs a few milliseconds,
 // so a property can afford a fresh app per case.
 func propApp(t *rapid.T) *App {
+	a, _ := propAppWithClose(t)
+	return a
+}
+
+func propAppWithClose(t *rapid.T) (*App, func()) {
 	root, err := os.MkdirTemp("", "jb-prop-*")
 	if err != nil {
 		t.Fatalf("temp dir: %v", err)
@@ -38,8 +44,9 @@ func propApp(t *rapid.T) *App {
 	if err != nil {
 		t.Fatalf("new app: %v", err)
 	}
-	t.Cleanup(a.Close)
-	return a
+	closeApp := sync.OnceFunc(a.Close)
+	t.Cleanup(closeApp)
+	return a, closeApp
 }
 
 // restoreEnv puts an environment variable back the way it was, so one
