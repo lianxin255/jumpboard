@@ -15,8 +15,10 @@ all: test build
 test:
 	$(GO) test ./... -count=1
 
+# internal/ui under the race detector takes about 13 minutes, past go
+# test's 10-minute default.
 test-race:
-	$(GO) test ./... -race -count=1
+	$(GO) test ./... -race -count=1 -timeout 40m
 
 # The UI tests are the windowless end-to-end ones plus the appt-layer and
 # serial-layer behavior tests they lean on (forms, deeplinks, updates,
