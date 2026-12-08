@@ -10,8 +10,6 @@
 | 运行时 | Node + Chromium | 无 |
 | 转发内核 | 内置 nginx 二进制 | **Go 自己实现**，不需要任何外部程序 |
 | 平台 | mac arm64 / win x64 | mac 通用 / win x64 |
-| 界面代码 | Vue 4314 行 | Go 约 2600 行 |
-| 后端代码 | TypeScript 3356 行 | Go 约 3600 行 |
 
 旧版说明见 [docs/README-electron-legacy.md](docs/README-electron-legacy.md)。Electron/Node 壳的源码已从仓库删除，不再参与构建；留下的说明索引在 [legacy/README.md](legacy/README.md)。
 
@@ -95,6 +93,8 @@ data/
 
 ## 开发
 
+从 [架构导航](OVERVIEW.md) 阅读启动、应用动作和界面职责；[重构说明](docs/architecture-refactor.md) 记录参考依据、迁移边界和验证方式。
+
 ```
 main.go                     启动、单实例、退出钩子
 internal/model/             纯类型与校验（端口、IP/CIDR、proxy_pass、注入字符）
@@ -112,13 +112,23 @@ resources/                  应用图标
 
 ### 测试
 
-四层，都能单独跑：
+完整门禁包含格式、声明等价、依赖方向、vet、构建和包串行测试：
 
 ```sh
-make test          # 全部
-make test-ui       # 界面 e2e（用 ui.Tester，不需要窗口，锁屏也能跑）
-make test-engine   # 真实转发：TCP/UDP/HTTP/HTTPS、端口冲突、回滚、退出清理
-make test-race     # 全量竞态检测
+bash scripts/verify-architecture.sh
+# 只核对声明和依赖，不跑业务测试
+bash scripts/verify-architecture.sh --structure-only
+# 较慢的竞态检测，按包串行，单包超时四十分钟
+go test ./... -p 1 -race -count=1 -timeout 40m
+```
+
+`archcheck` 默认与重构前的 `d682ec0` 比较，适用于本轮纯移动验收。以后主动改变业务声明时，用 `ARCH_BASE=<已确认的基线提交>` 指定对应基线；不要把当前工作区直接设为基线来绕过差异。
+
+以下保留定向快捷入口；`test-ui`、`test-engine` 使用测试名白名单，不能替代完整门禁：
+
+```sh
+make test-ui       # 选定的界面与 e2e 测试
+make test-engine   # 选定的真实转发测试
 make cover         # 覆盖率
 ```
 
