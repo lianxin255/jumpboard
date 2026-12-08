@@ -44,7 +44,7 @@ func (a *App) AskAIFilter(query string) error {
 		for _, m := range mappings {
 			rows = append(rows, ai.MappingSummary{
 				ID: m.ID, Name: m.Name, Protocol: m.Protocol.Label(),
-				ListenPort: m.ListenPort, ServerNames: m.ServerNames,
+				ListenPort: EffectiveListenPort(m), ServerNames: m.ServerNames,
 				ListenPath: m.ListenPath, UpstreamHost: m.UpstreamHost,
 				UpstreamPort: m.UpstreamPort, Enabled: m.Enabled,
 			})

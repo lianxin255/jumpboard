@@ -193,7 +193,7 @@ func (v *View) chatReviewDraft(c *ui.Context, t Tokens, d appt.AIDraft, editable
 	// forever" — but never edited or imported; an imported set is the
 	// record of a write and stays.
 	droppable := editable || d.State == appt.ChatDraftHistory
-	listen, _ := localListenLabel(d.Mapping)
+	listen := listenAddress(d.Mapping)
 	changed := func() { v.chatDraftChanged(d) }
 	ui.Column(c).FillWidth().Gap(8).Padding(8, 10, 10, 10).
 		Background(t.Surface3).Border(1, t.Border).Radius(RadiusChip).Children(func() {

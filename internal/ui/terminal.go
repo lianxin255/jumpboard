@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/lianxin255/jumpboard/internal/appt"
 	"github.com/lianxin255/jumpboard/internal/model"
 	"github.com/lianxin255/jumpboard/internal/serial"
 )
@@ -190,7 +191,7 @@ func (v *View) newTab(kind termKind, mappings []model.Mapping) {
 	case termProbe:
 		// The first enabled mapping is a sensible default for a probe.
 		for _, m := range mappings {
-			if m.Enabled && m.ListenPort > 0 {
+			if m.Enabled && appt.EffectiveListenPort(m) > 0 {
 				s.probePick = probeLabel(m)
 				break
 			}
@@ -354,7 +355,7 @@ func (v *View) startShell(s *tabSession) {
 
 // probeLabel is a mapping's place in the probe picker.
 func probeLabel(m model.Mapping) string {
-	return fmt.Sprintf("%s — 127.0.0.1:%d（%s）", m.Name, m.ListenPort, m.Protocol.Label())
+	return fmt.Sprintf("%s — 127.0.0.1:%d（%s）", m.Name, appt.EffectiveListenPort(m), m.Protocol.Label())
 }
 
 // probePane draws a probe tab: pick a forwarded port, connect, and
@@ -367,7 +368,7 @@ func (v *View) probePane(c *ui.Context, t Tokens, s *tabSession, mappings []mode
 	var targets []model.Mapping
 	var options []string
 	for _, m := range mappings {
-		if !m.Enabled || m.ListenPort <= 0 {
+		if !m.Enabled || appt.EffectiveListenPort(m) <= 0 {
 			continue
 		}
 		targets = append(targets, m)
@@ -422,7 +423,7 @@ func (v *View) probePane(c *ui.Context, t Tokens, s *tabSession, mappings []mode
 				if ui.Button(c, "发送 HTTP 探测").Tooltip("向端口发送 GET / 并显示应答").Clicked() {
 					term.Send([]byte(fmt.Sprintf(
 						"GET / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUser-Agent: JumpBoard-probe\r\nConnection: close\r\n\r\n",
-						chosen.ListenPort)))
+						appt.EffectiveListenPort(chosen))))
 				}
 			}
 			ui.Text(c, "已连接 "+termLn).FontSize(CaptionSize).TextColor(t.Muted)
@@ -459,7 +460,7 @@ func (v *View) probePane(c *ui.Context, t Tokens, s *tabSession, mappings []mode
 // log and a frame.
 func (v *View) connectProbe(s *tabSession, m model.Mapping) {
 	a := v.App
-	addr := fmt.Sprintf("127.0.0.1:%d", m.ListenPort)
+	addr := fmt.Sprintf("127.0.0.1:%d", appt.EffectiveListenPort(m))
 	v.termMu.Lock()
 	if s.starting || s.term != nil {
 		v.termMu.Unlock()

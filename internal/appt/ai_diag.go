@@ -92,7 +92,7 @@ func (a *App) involvedRule(port int) string {
 	}
 	var rules []string
 	for _, m := range mappings {
-		if !m.Enabled || m.ListenPort != port {
+		if !m.Enabled || EffectiveListenPort(m) != port {
 			continue
 		}
 		rules = append(rules, ai.Truncate(mappingSummary(m), 512))
@@ -137,7 +137,7 @@ func mappingSummaries(ms []model.Mapping) []chatMappingSummary {
 			Group:        m.Group,
 			Enabled:      m.Enabled,
 			Protocol:     string(m.Protocol),
-			ListenPort:   m.ListenPort,
+			ListenPort:   EffectiveListenPort(m),
 			ServerNames:  m.ServerNames,
 			ListenPath:   m.ListenPath,
 			UpstreamHost: m.UpstreamHost,
@@ -161,8 +161,8 @@ func mappingSummary(m model.Mapping) string {
 		"状态：" + state,
 		"协议：" + m.Protocol.Label(),
 	}
-	if m.ListenPort != 0 {
-		parts = append(parts, fmt.Sprintf("监听端口：%d", m.ListenPort))
+	if port := EffectiveListenPort(m); port != 0 {
+		parts = append(parts, fmt.Sprintf("监听端口：%d", port))
 	}
 	if m.ServerNames != "" {
 		parts = append(parts, "域名："+m.ServerNames)

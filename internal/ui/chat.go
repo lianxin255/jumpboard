@@ -907,7 +907,10 @@ func enabledLabel(on bool) string {
 }
 
 func listenAddress(m model.Mapping) string {
-	listen, _ := localListenLabel(m)
+	listen, defaultPort := localListenLabel(m)
+	if defaultPort {
+		listen += "（默认）"
+	}
 	return listen
 }
 

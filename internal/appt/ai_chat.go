@@ -1214,24 +1214,23 @@ func (a *App) ImportChatDrafts() error {
 		return fmt.Errorf("%s；在审阅面板点「填入表单」补全后再保存", strings.Join(incomplete, "；"))
 	}
 
+	// 端口留空的 Web 草稿站在默认端口上，查冲突与写明默认端口的草稿一视同仁。
 	var conflicts []string
 	seen := make(map[int]bool, len(drafts))
 	for _, d := range drafts {
 		m := d.Mapping
-		if m.ListenPort == 0 {
-			continue // left to the protocol's default, the form's own rule
-		}
-		if seen[m.ListenPort] {
-			conflicts = append(conflicts, fmt.Sprintf("「%s」与其它草稿都要监听 %d", m.Name, m.ListenPort))
+		port := EffectiveListenPort(m)
+		if seen[port] {
+			conflicts = append(conflicts, fmt.Sprintf("「%s」与其它草稿都要监听 %d", m.Name, port))
 			continue
 		}
-		seen[m.ListenPort] = true
+		seen[port] = true
 		exclude := ""
 		if d.Operation == "update" {
 			exclude = d.TargetID
 		}
-		if why, _ := a.probeListenPort(m.ListenPort, m.Protocol, exclude); why != "" {
-			conflicts = append(conflicts, fmt.Sprintf("「%s」（监听 %d）：%s", m.Name, m.ListenPort, why))
+		if why, _ := a.probeListenPort(port, m.Protocol, exclude); why != "" {
+			conflicts = append(conflicts, fmt.Sprintf("「%s」（监听 %d）：%s", m.Name, port, why))
 		}
 	}
 	if len(conflicts) > 0 {

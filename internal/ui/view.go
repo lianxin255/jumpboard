@@ -880,24 +880,27 @@ func (v *View) nameCell(c *ui.Context, t Tokens, m model.Mapping, chosenFiltered
 // columns rebalance to give the relation what remains.
 const forwardNarrowW = float32(1150)
 
-// localListenLabel is the one address rule shared by saved rows and draft
-// cards: a blank web port takes the protocol default, and a configured
-// server name is more useful than the loopback placeholder.
+// noPortLabel 顶替没有监听端口的 TCP/UDP 规则的地址：它不转发，编一个地址就成了谎话。
+const noPortLabel = "未设置端口"
+
+// localListenLabel：表格行和草稿卡片共用的监听地址。端口是规则的有效端口——留空的 Web 规则
+// 是协议默认端口并带「默认」标记；配了域名就显示域名，比回环地址有用；
+// 没有端口可听的规则照实说，不显示地址。
 func localListenLabel(m model.Mapping) (label string, defaultPort bool) {
-	port := m.ListenPort
-	defaultPort = port == 0 && m.IsHTTP()
-	if port == 0 {
-		if m.Protocol == model.HTTPS {
-			port = 443
-		} else {
-			port = 80
-		}
-	}
 	host := "127.0.0.1"
 	if m.ServerNames != "" {
 		host = m.ServerNames
 	}
-	return fmt.Sprintf("%s:%d", host, port), defaultPort
+	return listenLabel(host, m)
+}
+
+// listenLabel：同 localListenLabel，只是地址部分用给定的 host。
+func listenLabel(host string, m model.Mapping) (label string, defaultPort bool) {
+	port := appt.EffectiveListenPort(m)
+	if port == 0 {
+		return noPortLabel, false
+	}
+	return fmt.Sprintf("%s:%d", host, port), m.ListenPort == 0
 }
 
 // forwardCell shows what the mapping listens on and where it goes: the
@@ -910,15 +913,21 @@ func localListenLabel(m model.Mapping) (label string, defaultPort bool) {
 // never changes as traffic arrives.
 func (v *View) forwardCell(c *ui.Context, t Tokens, m model.Mapping, narrow bool) {
 	localLabel, blankPort := localListenLabel(m)
+	noPort := localLabel == noPortLabel
 	info := v.App.RuleInfo(m.ID)
 	a := v.App
 	// The address is what someone shares, so a click puts it on the
 	// clipboard rather than making them select the text by hand. A local
 	// longer than the column keeps its whole self in the tooltip and the
-	// clipboard; the line shows what fits, ended cleanly.
+	// clipboard; the line shows what fits, ended cleanly. 没有端口的规则没有地址可复制：
+	// 写一句说明原因的普通文字。
 	local := func(size float32) {
-		if ui.Text(c, localLabel).Font(FontMono).FontSize(size).TextColor(t.FG).SingleLine().
-			Label("复制地址-"+m.Name).Tooltip("点一下复制本地地址").
+		text := ui.Text(c, localLabel).Font(FontMono).FontSize(size).SingleLine()
+		if noPort {
+			text.TextColor(t.Meta).Tooltip("没有监听端口，这条规则不转发；编辑规则填上端口")
+			return
+		}
+		if text.TextColor(t.FG).Label("复制地址-"+m.Name).Tooltip("点一下复制本地地址").
 			Padding(4, 8).Radius(RadiusChip).Background(t.Chip).Border(1, t.Border).Clicked() {
 			mm := m
 			a.RunBackground(func() error { return a.CopyAddress(mm) })
@@ -1230,22 +1239,13 @@ func formatRate(bps float64) string {
 	return formatBytes(int64(bps)) + "/s"
 }
 
-// forwardLine is the mapping's forwarding relation as one line, for the
-// detail popover. A web rule with a blank listen port says the default it
-// takes, the same marker the table's forward cell carries.
+// forwardLine：详情弹层里一行写出的转发关系，监听地址的说法与表格的转发格一致，host 用回环地址。
 func forwardLine(m model.Mapping) string {
-	port := m.ListenPort
-	if port == 0 {
-		if m.Protocol == model.HTTPS {
-			port = 443
-		} else {
-			port = 80
-		}
-		if m.IsHTTP() {
-			return fmt.Sprintf("127.0.0.1:%d（默认） → %s:%d", port, m.UpstreamHost, m.UpstreamPort)
-		}
+	listen, defaultPort := listenLabel("127.0.0.1", m)
+	if defaultPort {
+		listen += "（默认）"
 	}
-	return fmt.Sprintf("127.0.0.1:%d → %s:%d", port, m.UpstreamHost, m.UpstreamPort)
+	return fmt.Sprintf("%s → %s:%d", listen, m.UpstreamHost, m.UpstreamPort)
 }
 
 // searchBox is the mappings page's filter: a plain text input, so that
@@ -1590,8 +1590,9 @@ func filterMappings(all []model.Mapping, query string, filter int, group string)
 			}
 		}
 		if q != "" {
-			hay := strings.ToLower(fmt.Sprintf("%s %s %s %d %d %s",
-				m.Name, m.ServerNames, m.UpstreamHost, m.ListenPort, m.UpstreamPort, m.Protocol))
+			listen, _ := localListenLabel(m)
+			hay := strings.ToLower(fmt.Sprintf("%s %s %s %s %d %s",
+				m.Name, m.ServerNames, m.UpstreamHost, listen, m.UpstreamPort, m.Protocol))
 			if !strings.Contains(hay, q) {
 				continue
 			}

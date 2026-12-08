@@ -70,21 +70,13 @@ func (v *View) chatCardBody(c *ui.Context, t Tokens, title, tag string, tagInk, 
 		}
 	})
 	for _, d := range drafts {
-		listen, defaultPort := localListenLabel(d.Mapping)
-		if defaultPort {
-			// Same marker as the saved rule's row: the protocol's
-			// default port, not an undetermined one.
-			listen += "（默认）"
-		}
+		listen := listenAddress(d.Mapping)
 		// An edit says so and keeps the old listen address beside
 		// the new one, so a port change is visible on the card.
 		edit, was := d.Operation == "update", ""
 		if edit && d.Original != nil {
-			if old, oldDefault := localListenLabel(*d.Original); old != listen {
+			if old := listenAddress(*d.Original); old != listen {
 				was = old
-				if oldDefault {
-					was += "（默认）"
-				}
 			}
 		}
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(5, 10).Children(func() {

@@ -134,13 +134,13 @@ func findFreePort(start int, free func(int) bool) int {
 // suggestPort returns a free port near start for the protocol's listeners,
 // 0 when the neighborhood is full. Every mapping's listen port is stepped
 // over, whatever its state: a suggestion that collided with a saved rule
-// would only move the error one save later.
+// would only move the error one save later. 留空端口的 Web 规则站在默认端口上，跳过的也是它。
 func (a *App) suggestPort(start int, proto model.Protocol) int {
 	taken := map[int]bool{}
 	if mappings, err := a.Store.ListMappings(a.ActiveWorkspace()); err == nil {
 		for _, m := range mappings {
-			if m.ListenPort != 0 {
-				taken[m.ListenPort] = true
+			if port := EffectiveListenPort(m); port != 0 {
+				taken[port] = true
 			}
 		}
 	}
@@ -169,14 +169,14 @@ func (a *App) engineHoldsFor(mappingID string, port int) bool {
 // claimant names the saved mapping that already owns a listen port, or nil
 // when no mapping claims it. excludeID is the mapping being edited, whose
 // own port is not a conflict with itself; web rules of one protocol may
-// share a port, so they are no claim on each other either.
+// share a port, so they are no claim on each other either. 留空端口的 Web 规则占着默认端口。
 func (a *App) claimant(port int, proto model.Protocol, excludeID string) *model.Mapping {
 	mappings, err := a.Store.ListMappings(a.ActiveWorkspace())
 	if err != nil {
 		return nil
 	}
 	for i, m := range mappings {
-		if m.ID == excludeID || m.ListenPort != port || !clash(m.Protocol, proto) {
+		if m.ID == excludeID || EffectiveListenPort(m) != port || !clash(m.Protocol, proto) {
 			continue
 		}
 		return &mappings[i]
@@ -222,11 +222,11 @@ func (a *App) bindHint(err error) string {
 	// reports the pair, and the bar should say the same thing. A lone
 	// mapping on the port is the failing rule itself: reapplying it swaps
 	// the listener under the port rather than binding against it, so the
-	// holder is someone else and the process lookup says who.
+	// holder is someone else and the process lookup says who. 留空端口的 Web 规则拥有默认端口。
 	var owners []string
 	if mappings, mErr := a.Store.ListMappings(a.ActiveWorkspace()); mErr == nil {
 		for _, m := range mappings {
-			if m.Enabled && m.ListenPort == bind.Port && clash(m.Protocol, proto) {
+			if m.Enabled && EffectiveListenPort(m) == bind.Port && clash(m.Protocol, proto) {
 				owners = append(owners, m.Name)
 			}
 		}

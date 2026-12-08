@@ -660,6 +660,9 @@ func (a *App) DeleteMappings(ids []string) error {
 // CopyAddress puts a mapping's public address on the clipboard, which is
 // what someone sharing a rule actually needs.
 func (a *App) CopyAddress(m model.Mapping) error {
+	if EffectiveListenPort(m) == 0 {
+		return fmt.Errorf("「%s」没有监听端口，没有可复制的地址", m.Name)
+	}
 	addr := nginx.HumanizeListen(m)
 	if strings.HasPrefix(addr, ":") {
 		addr = "本机" + addr
