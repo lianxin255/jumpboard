@@ -18,7 +18,7 @@ import (
 // plain button's row takes and none of it while disabled. ink is the
 // glyph's color, the danger red of a stop or the accent of a start.
 func IconButton(c *ui.Context, t Tokens, icon *ui.SVG, ink ui.Color, disabled bool) ui.Element {
-	btn := ui.ButtonBase(c).Size(IconButtonSize, IconButtonSize).Radius(RadiusButton)
+	btn := ui.ButtonBase(c).Size(IconButtonSize, IconButtonSize).Radius(RadiusButton).Disabled(disabled).DimDisabled(false)
 	switch {
 	case disabled:
 		ink = t.Meta

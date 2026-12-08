@@ -20,10 +20,10 @@ import (
 // disabled is a parameter rather than a check on the element because the
 // caller sets it *after* this returns — `PrimaryAction(...).Disabled(busy)` —
 // so IsDisabled() inside would always be false and the disabled face would
-// never draw. The element is still marked disabled for input and
-// accessibility; this only decides which face to paint.
+// never draw. The element is marked disabled here as well, so it takes no
+// click, no key and no focus whoever builds it.
 func PrimaryAction(c *ui.Context, t Tokens, label string, disabled bool) ui.Element {
-	b := ui.PrimaryButton(c, label).TextColor(t.AccentText)
+	b := ui.PrimaryButton(c, label).TextColor(t.AccentText).Disabled(disabled).DimDisabled(false)
 	if disabled {
 		// A disabled face keeps the shape but loses the light: no gradient,
 		// no highlight, and only the contact shadow, so it reads as flat
@@ -50,7 +50,7 @@ func PrimaryAction(c *ui.Context, t Tokens, label string, disabled bool) ui.Elem
 // affordance one step below the accent. disabled is a parameter for the same
 // reason as PrimaryAction's.
 func SecondaryAction(c *ui.Context, t Tokens, label string, disabled bool) ui.Element {
-	b := ui.Button(c, label)
+	b := ui.Button(c, label).Disabled(disabled).DimDisabled(false)
 	if disabled {
 		return b.Background(t.Surface3).Border(1, t.Border).
 			TextColor(t.Meta).
@@ -73,7 +73,7 @@ func SecondaryAction(c *ui.Context, t Tokens, label string, disabled bool) ui.El
 // into a page of raised keys — the emphasis belongs to the one action that
 // matters, and everything else answers on hover.
 func QuietAction(c *ui.Context, t Tokens, label string, disabled bool) ui.Element {
-	b := ui.Button(c, label)
+	b := ui.Button(c, label).Disabled(disabled).DimDisabled(false)
 	switch {
 	case disabled:
 		return b.Background(ui.Transparent).TextColor(t.Meta)
@@ -88,7 +88,7 @@ func QuietAction(c *ui.Context, t Tokens, label string, disabled bool) ui.Elemen
 // GhostAction is QuietAction with no border at all, for the tightest spots:
 // a row's icon-sized text action, a card's 收起.
 func GhostAction(c *ui.Context, t Tokens, label string, disabled bool) ui.Element {
-	b := ui.Button(c, label)
+	b := ui.Button(c, label).Disabled(disabled).DimDisabled(false)
 	switch {
 	case disabled:
 		return b.Background(ui.Transparent).TextColor(t.Meta)

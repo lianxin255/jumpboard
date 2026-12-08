@@ -96,25 +96,33 @@ func (v *View) windowHeader(c *ui.Context, t Tokens, trailing func(c *ui.Context
 
 	ui.Row(c).Height(headerHeight).Shrink(0).AlignItems(ui.Center).
 		Padding(0, padRight, 0, padLeft).BorderWidth(0, 0, 1, 0).BorderColor(t.Hair).Children(func() {
-		// The mark and the name are the window's own furniture: dragging
-		// them moves the window, as a title bar does.
-		head := ui.Row(c).Gap(12).AlignItems(ui.Center).DragWindow()
-		head.Children(func() {
-			ui.Box(c).Size(30, 30).Radius(RadiusChip).
-				Background(t.Accent.Alpha(0.10)).Border(1, t.Accent.Alpha(0.24)).Children(func() {
-				ui.Column(c).Fill().Center().Children(func() {
-					ui.Icon(c, spec.icon).Size(16, 16).TextColor(t.Accent)
+		// The window's controls get their room first. What gives way is the
+		// head — the mark and the name — down to the mark alone; then what is
+		// listening and what is being done, cut from the right. 预检 and
+		// 应用配置 never leave the row.
+		ui.Row(c).Grow(1).ClipX().AlignItems(ui.Center).Children(func() {
+			// The mark and the name are the window's own furniture: dragging
+			// them moves the window, as a title bar does.
+			head := ui.Row(c).Gap(12).ClipX().AlignItems(ui.Center).DragWindow()
+			head.Children(func() {
+				ui.Box(c).Size(30, 30).Shrink(0).Radius(RadiusChip).
+					Background(t.Accent.Alpha(0.10)).Border(1, t.Accent.Alpha(0.24)).Children(func() {
+					ui.Column(c).Fill().Center().Children(func() {
+						ui.Icon(c, spec.icon).Size(16, 16).TextColor(t.Accent)
+					})
+				})
+				ui.Column(c).Gap(1).ClipX().Children(func() {
+					ui.Text(c, spec.title).FontSize(TitleSize).Bold().TextColor(t.FG).SingleLine()
+					ui.Text(c, spec.subtitle).FontSize(CaptionSize).TextColor(t.Meta).SingleLine()
 				})
 			})
-			ui.Column(c).Gap(1).Children(func() {
-				ui.Text(c, spec.title).FontSize(TitleSize).Bold().TextColor(t.FG)
-				ui.Text(c, spec.subtitle).FontSize(CaptionSize).TextColor(t.Meta).SingleLine()
-			})
+			ui.Spacer(c).DragWindow()
+			if spec.apply {
+				v.headerStatus(c, t, engine, busy)
+			}
 		})
-		ui.Spacer(c).DragWindow()
-
 		if spec.apply {
-			v.headerApplyActions(c, t, engine, busy)
+			v.headerApplyButtons(c, t, busy)
 		}
 		if trailing != nil {
 			trailing(c, t)
@@ -122,11 +130,11 @@ func (v *View) windowHeader(c *ui.Context, t Tokens, trailing func(c *ui.Context
 	})
 }
 
-// headerApplyActions is the trailing pair the applying pages carry: the
-// engine's state with what is listening, then 预检 and 应用配置. The
-// engine's own control — start and stop — stays in the rail's foot, where
-// it has always been; this states, it does not act on the engine.
-func (v *View) headerApplyActions(c *ui.Context, t Tokens, engine string, busy bool) {
+// headerStatus is what the applying pages say before their actions: the
+// engine's state with what is listening, and what is being done while the
+// app is busy. The engine's own control — start and stop — stays in the
+// rail's foot, where it has always been; this states, it does not act.
+func (v *View) headerStatus(c *ui.Context, t Tokens, engine string, busy bool) {
 	a := v.App
 	rules := a.RuleStatus()
 	listening, conns := 0, int64(0)
@@ -136,7 +144,7 @@ func (v *View) headerApplyActions(c *ui.Context, t Tokens, engine string, busy b
 			conns += r.Connections
 		}
 	}
-	ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Shrink(0).Gap(14).AlignItems(ui.Center).Children(func() {
 		v.engineStatus(c, t, engine)
 		if len(rules) > 0 {
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
@@ -158,9 +166,15 @@ func (v *View) headerApplyActions(c *ui.Context, t Tokens, engine string, busy b
 				ui.Text(c, label).FontSize(NoteSize).TextColor(t.FG2)
 			})
 		}
-		// The check binds each port for a moment and resolves the
-		// upstreams: it answers "would applying work", without touching
-		// what is running.
+	})
+}
+
+// headerApplyButtons is the pair itself. The check binds each port for a
+// moment and resolves the upstreams: it answers "would applying work",
+// without touching what is running.
+func (v *View) headerApplyButtons(c *ui.Context, t Tokens, busy bool) {
+	a := v.App
+	ui.Row(c).Shrink(0).Margin(0, 0, 0, 14).Gap(14).AlignItems(ui.Center).Children(func() {
 		if SecondaryAction(c, t, "预检", busy).Height(ControlHeight).
 			Tooltip("检查端口是否被占用、上游地址能否解析，不会改动正在跑的规则").Clicked() {
 			a.RunAction("check", a.TestConfig)
