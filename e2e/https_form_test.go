@@ -47,10 +47,12 @@ func TestHTTPSFormSavesAllFields(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !tt.HasText("HTTPS 需要证书和私钥路径") || !tt.HasText("HTTPS 需要 server_name") {
-		t.Errorf("the certificate errors should show: %v", tt.Texts())
-	}
+	// The save runs in the background, so its verdict lands a few frames
+	// later. Another program may hold the default port 443 and add a port
+	// error of its own: the two certificate errors are what must be there.
+	waitFor(t, tt, "the certificate errors", func() bool {
+		return tt.HasText("HTTPS 需要证书和私钥路径") && tt.HasText("HTTPS 需要 server_name")
+	})
 	if list, _ := a.Store.ListMappings(a.ActiveWorkspace()); len(list) != 0 {
 		t.Errorf("an HTTPS rule without a certificate was saved: %+v", list)
 	}

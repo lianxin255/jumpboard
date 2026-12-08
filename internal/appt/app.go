@@ -725,7 +725,18 @@ func (a *App) runBackground(action string, fn func() error, guard bool) {
 	}
 	a.mu.Lock()
 	if guard && a.busy {
+		closing := a.closing
+		// 丢掉的这一次要说出来：静默丢弃看起来就是「改了没用」。状态在锁内落账，
+		// 和忙碌判定连成一步，首任务随后收尾写下的结果不会反过来被这条迟到的
+		// 拒绝盖掉。
+		if !closing {
+			a.status = Status{Text: refusedText(action), At: time.Now()}
+		}
 		a.mu.Unlock()
+		if !closing {
+			// 先把提示送到窗口，再记账：Close 等到 Done 时，通知已经送完。
+			a.notify()
+		}
 		a.bg.Done()
 		return
 	}
@@ -757,6 +768,23 @@ func (a *App) runBackground(action string, fn func() error, guard bool) {
 		}
 		_ = a.Reload()
 	}()
+}
+
+// refusedText names the step a busy guard dropped and why: on screen, a
+// dropped click must not read as one that did nothing.
+func refusedText(action string) string {
+	step := "这一步"
+	switch action {
+	case "check":
+		step = "「预检」"
+	case "apply":
+		step = "「应用配置」"
+	case "save":
+		step = "「保存」"
+	case "service":
+		step = "「转发服务开关」"
+	}
+	return "没有执行" + step + "：上一项还在处理，等它结束后再试"
 }
 
 // BusyAction returns the action the window should describe while busy.

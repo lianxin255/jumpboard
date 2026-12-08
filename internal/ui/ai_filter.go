@@ -53,7 +53,10 @@ func (v *View) aiFilterResult(c *ui.Context, t Tokens) {
 	}
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		if errText != "" {
-			ui.Text(c, "AI 筛选失败："+errText).FontSize(CaptionSize).TextColor(t.Danger)
+			// MinWidth(0) lets the row shrink the reason to what is left of
+			// the line, so a long one wraps instead of pushing the button
+			// out of the window.
+			ui.Text(c, "AI 筛选失败："+errText).FontSize(CaptionSize).TextColor(t.Danger).MinWidth(0)
 			if ui.Button(c, "清除筛选").FontSize(CaptionSize).
 				Tooltip("关掉这条失败提示，回到全部映射").Clicked() {
 				a.ClearAIFilter()
@@ -64,8 +67,8 @@ func (v *View) aiFilterResult(c *ui.Context, t Tokens) {
 		if rationale != "" {
 			line += "：" + rationale
 		}
-		ui.Text(c, line).FontSize(CaptionSize).TextColor(t.Muted)
-		ui.Textf(c, "（%d 条）", len(ids)).FontSize(CaptionSize).TextColor(t.Muted)
+		ui.Text(c, line).FontSize(CaptionSize).TextColor(t.Muted).MinWidth(0)
+		ui.Textf(c, "（%d 条）", len(ids)).FontSize(CaptionSize).TextColor(t.Muted).Shrink(0)
 		if len(ids) > 0 {
 			if ui.Button(c, "清除筛选").FontSize(CaptionSize).
 				Tooltip("取消这句话的筛选，回到全部映射").Clicked() {

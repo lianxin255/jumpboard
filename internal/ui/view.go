@@ -1459,11 +1459,11 @@ func (v *View) batchBar(c *ui.Context, t Tokens, filtered []model.Mapping, busy 
 			ui.Textf(c, "已选 %d 条 · 启用 %d · 停用 %d", len(chosen), len(onIDs), len(offIDs)).
 				FontSize(CaptionSize).Bold().TextColor(t.FG)
 			ui.Spacer(c)
-			if QuietAction(c, t, "批量启用", false).FontSize(CaptionSize).Disabled(busy || len(offIDs) == 0).
+			if QuietAction(c, t, "批量启用", busy || len(offIDs) == 0).FontSize(CaptionSize).
 				Tooltip("启用选中的停用规则").Clicked() {
 				a.RunBackground(func() error { return a.SetMappingsEnabled(offIDs, true) })
 			}
-			if QuietAction(c, t, "批量停用", false).FontSize(CaptionSize).Disabled(busy || len(onIDs) == 0).
+			if QuietAction(c, t, "批量停用", busy || len(onIDs) == 0).FontSize(CaptionSize).
 				Tooltip("停用选中的启用规则").Clicked() {
 				a.RunBackground(func() error { return a.SetMappingsEnabled(onIDs, false) })
 			}
@@ -1480,7 +1480,7 @@ func (v *View) batchBar(c *ui.Context, t Tokens, filtered []model.Mapping, busy 
 					Run: func() error { return a.DeleteMappings(ids) },
 				})
 			}
-			if QuietAction(c, t, "取消选择", false).FontSize(CaptionSize).Disabled(busy).
+			if QuietAction(c, t, "取消选择", busy).FontSize(CaptionSize).
 				Tooltip("清空当前选择").Clicked() {
 				v.chosen.Clear()
 			}
@@ -1510,14 +1510,14 @@ func (v *View) batchBar(c *ui.Context, t Tokens, filtered []model.Mapping, busy 
 		// every use for a mistake that costs one click to undo, and the
 		// rules only take effect on the next 应用配置 anyway.
 		if len(offIDs) > 0 {
-			if QuietAction(c, t, "全部启用", false).FontSize(CaptionSize).Disabled(busy).
+			if QuietAction(c, t, "全部启用", busy).FontSize(CaptionSize).
 				Tooltip("启用当前列表中停用的规则，改完后需应用配置；可撤销").Clicked() {
 				ids := append([]string(nil), offIDs...)
 				a.RunBackground(func() error { return a.SetMappingsEnabled(ids, true) })
 			}
 		}
 		if len(onIDs) > 0 {
-			if QuietAction(c, t, "全部停用", false).FontSize(CaptionSize).Disabled(busy).
+			if QuietAction(c, t, "全部停用", busy).FontSize(CaptionSize).
 				Tooltip("停用当前列表中启用的规则，改完后需应用配置；可撤销").Clicked() {
 				ids := append([]string(nil), onIDs...)
 				a.RunBackground(func() error { return a.SetMappingsEnabled(ids, false) })

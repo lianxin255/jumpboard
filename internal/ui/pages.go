@@ -850,7 +850,7 @@ func (v *View) workspaceCard(c *ui.Context, t Tokens, busy bool) {
 					// The rename is the row itself turned into a field,
 					// prefilled with the name it would change.
 					ui.TextInput(c, &v.wsRenameName).Grow(1).Label("重命名 " + w.Name)
-					if QuietAction(c, t, "保存", false).FontSize(CaptionSize).Disabled(busy).Clicked() {
+					if QuietAction(c, t, "保存", busy).FontSize(CaptionSize).Clicked() {
 						id, name := w.ID, v.wsRenameName
 						v.wsRenameID = ""
 						a.RunBackground(func() error { return a.RenameWorkspaceAction(id, name) })

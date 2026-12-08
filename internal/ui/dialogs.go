@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -303,19 +304,22 @@ func (v *View) formDialog(c *ui.Context, t Tokens, editing *model.Mapping, f app
 		}
 
 		ui.Divider(c)
+		// 保存还在跑时两个按钮禁用。⌘S 仍会走到忙碌保护，由它说明这一步没有执行。
+		// 未命名的动作忙碌时不报名字，所以看 busy 位而不是 BusyAction。
+		_, _, _, _, _, _, busy, _ := a.Snapshot()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "「保存」只入库；「应用配置」保存并生效").FontSize(CaptionSize).TextColor(t.Muted)
 			ui.Spacer(c)
 			if SecondaryAction(c, t, "取消", false).Clicked() {
 				a.CloseForm()
 			}
-			if PrimaryAction(c, t, "保存", false).Clicked() || c.Shortcut(ui.Cmd, ui.KeyS) {
+			if PrimaryAction(c, t, "保存", busy).Clicked() || c.Shortcut(ui.Cmd, ui.KeyS) {
 				f := f
 				a.SetForm(f)
-				a.RunBackground(a.SaveForm)
+				a.RunAction("save", a.SaveForm)
 			}
 			if ui.PrimaryButton(c, "应用配置").
-				Tooltip("保存规则并应用配置").Clicked() {
+				Tooltip("保存规则并应用配置").Disabled(busy).Clicked() {
 				f := f
 				a.SetForm(f)
 				a.RunBackground(a.SaveFormAndApply)
@@ -546,21 +550,89 @@ func (v *View) toast(c *ui.Context, t Tokens) {
 		return
 	}
 	v.shownStatusAt, v.shownStatusText = st.At, st.Text
+	text := toastText(st.Text)
 	// A toast that carries an undo is the app's answer to "should I ask
 	// first": the change already happened, and the way back sits beside the
 	// news of it. It holds longer than a plain report, because reading it
 	// and deciding is the point.
 	if st.Undo != nil && st.Undo.Label != "" {
-		c.ToastAction(st.Text, st.Undo.Label, v.App.UndoStatus)
+		c.ToastAction(text, st.Undo.Label, v.App.UndoStatus)
 		c.After(8 * time.Second)
 		v.App.ClearStatusSoon(st.At)
 		return
 	}
-	c.Toast(st.Text)
+	c.Toast(text)
 	// The status is dropped after its time, so that the next frame does
 	// not add it again.
 	c.After(5 * time.Second)
 	v.App.ClearStatusSoon(st.At)
+}
+
+const (
+	// toastWordLimit is how long a run of word characters may be to stay as
+	// it is; toastWordChunk is the distance between the breaks put into a
+	// longer one.
+	toastWordLimit = 32
+	toastWordChunk = 16
+)
+
+// toastText gives the toolkit a status text it can wrap. A toast never
+// breaks a line inside a word and never shrinks its text below its widest
+// one, so a reason carrying a token wider than the toast — a hash, base64,
+// a long identifier — runs out of the window, hiding its end and the undo
+// button. A zero-width space is a break opportunity that takes no room, so
+// one goes into every long word every toastWordChunk characters. A text
+// without such a word comes back as it is.
+func toastText(s string) string {
+	run := 0
+	for _, r := range s {
+		if !toastWordRune(r) {
+			run = 0
+		} else if run++; run > toastWordLimit {
+			return breakToastWords(s)
+		}
+	}
+	return s
+}
+
+// toastWordRune reports whether a line holds r to its neighbours: everything
+// but breaking whitespace and the characters of Han, kana and Hangul, whose
+// lines break between characters. Dots, equals signs, CJK punctuation and
+// no-break spaces glue as well, so a hash, base64 or a path is one word to
+// the toolkit.
+func toastWordRune(r rune) bool {
+	switch r {
+	case '\u00a0', '\u2007', '\u202f': // spaces no line breaks at
+		return true
+	}
+	if unicode.IsSpace(r) {
+		return false
+	}
+	return !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
+// breakToastWords puts a zero-width space into each long word of s before
+// every toastWordChunk-th letter or digit, so that a line never starts with
+// the dot or underscore of a broken identifier.
+func breakToastWords(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + len(s)/toastWordChunk*len("\u200b"))
+	run, pending := 0, false
+	for _, r := range s {
+		if !toastWordRune(r) {
+			run, pending = 0, false
+		} else {
+			if run++; run%toastWordChunk == 0 {
+				pending = true
+			}
+			if pending && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+				b.WriteString("\u200b")
+				pending = false
+			}
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // formPreviewLocal is the left side of the form's live forward path.

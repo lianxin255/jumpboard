@@ -17,11 +17,11 @@ import (
 
 // PrimaryAction is the solid accent button: the one main action of a page.
 //
-// disabled is a parameter rather than a check on the element because the
-// caller sets it *after* this returns — `PrimaryAction(...).Disabled(busy)` —
-// so IsDisabled() inside would always be false and the disabled face would
-// never draw. The element is marked disabled here as well, so it takes no
-// click, no key and no focus whoever builds it.
+// disabled is a parameter rather than a check on the element because a
+// caller may set it after this returns — `.Disabled(busy)` — when
+// IsDisabled() inside would have been false and the disabled face would
+// never draw. Passing the condition here paints that face; the element is
+// marked disabled here as well, so it takes no click, no key and no focus.
 func PrimaryAction(c *ui.Context, t Tokens, label string, disabled bool) ui.Element {
 	b := ui.PrimaryButton(c, label).TextColor(t.AccentText).Disabled(disabled).DimDisabled(false)
 	if disabled {
