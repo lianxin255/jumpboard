@@ -12,7 +12,9 @@ jobs:
   test:
     name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # internal/app alone takes about half an hour under the race detector,
+    # past go test's 10-minute default and the old job limit.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -30,11 +32,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # Packaging evaluates mygo.config.ts, which needs Bun (or Node 22.6+).
+      - uses: oven-sh/setup-bun@v2
       - name: Vet every platform
         run: |
           go vet ./...
       - name: Unit and end-to-end tests
-        run: go test ./... -race -count=1
+        run: go test ./... -race -count=1 -timeout 40m
       - name: Build the app
         run: |
           go build ./...

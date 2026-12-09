@@ -48,15 +48,18 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # The tag must name the version mygo.json carries: the release page
-      # and the file names both come from it, and a mismatch would ship
-      # one version under another's tag.
+      # mygo.config.ts is code: mygo evaluates it with Bun (or Node 22.6+),
+      # so the runners need one of them on PATH.
+      - uses: oven-sh/setup-bun@v2
+      # The tag must name the version mygo.config.ts carries: the release
+      # page and the file names both come from it, and a mismatch would
+      # ship one version under another's tag.
       - name: Check the tag matches the version
         shell: bash
         run: |
-          version="$(grep -o '"version": *"[^"]*"' mygo.json | grep -o '[0-9][^"]*')"
+          version="$(bun -e 'console.log((await import("./mygo.config.ts")).default.version)')"
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match mygo.json version $version" >&2
+            echo "tag $GITHUB_REF_NAME does not match mygo.config.ts version $version" >&2
             exit 1
           fi
       - name: Build

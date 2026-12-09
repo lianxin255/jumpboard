@@ -1,15 +1,17 @@
 # 发布与自动更新
 
+构建配置在 `mygo.config.ts`：mygo 用 Bun（或 Node 22.6+）求值它，本机与 CI 都需要其中一个在 PATH 上。
+
 ## 现在的状态
 
-打一个 `v*` 标签（必须与 `mygo.json` 的 `version` 一致，例如 `1.2.0` 对应 `v1.2.0`）会触发 `.github/workflows/release.yml`：
+打一个 `v*` 标签（必须与 `mygo.config.ts` 的 `version` 一致，例如 `1.2.0` 对应 `v1.2.0`）会触发 `.github/workflows/release.yml`：
 
 - 先建一个 **draft** GitHub Release；
 - macOS runner 构建 `darwin/universal`，Windows runner 构建 `windows/amd64`；
 - 各自附带 `SHA256SUMS-macOS` / `SHA256SUMS-Windows` 校验和，上传到同一个 draft；
 - 构建带 `MYGO_UPDATER_PRIVATE_KEY`（来自仓库 secret）：**配了 secret 就同时产出签名更新包**（`jumpboard-x.y.z-<platform>.tar.gz` + `update-<platform>.json` 清单 + 增量包；增量包要拿已发布的旧版做底，**首个发布没有**），**没配则跳过更新文件**，流水线照常绿。
 
-**macOS 最低系统 13.0**（`mygo.json` 的 `macos.minimumSystemVersion`）：终端功能随包带 1–2 MB 的 `libghostty-vt`，需要 macOS 13+；Windows 侧要求 10 1809+（ConPTY）。低于下限的系统应用其余功能不受影响，只是终端页不可用。
+**macOS 最低系统 13.0**（`mygo.config.ts` 的 `macos.minimumSystemVersion`）：终端功能随包带 1–2 MB 的 `libghostty-vt`，需要 macOS 13+；Windows 侧要求 10 1809+（ConPTY）。低于下限的系统应用其余功能不受影响，只是终端页不可用。
 
 产物**没有代码签名**。macOS 上是 ad hoc 签名，Gatekeeper 会拦截别的 Mac 打开；Windows 上没有签名，SmartScreen 会警告。所以安装包只供维护者自己安装和分发，不面向公开下载。自动更新用的签名是 mygo 自己的 Ed25519 密钥对（见下），与代码签名无关，不受此影响——但更新替换进来的新版本同样是 ad hoc 签名，未公证，首次打开仍需绕过 Gatekeeper（`xattr -cr /Applications/JumpBoard.app`）。
 
@@ -19,7 +21,7 @@
 
 方案（mygo keygen 密钥体系，不需要 Apple 开发者账号）：
 
-- `mygo keygen` 生成的**公钥**已提交在 `mygo.json` 的 `updates.publicKey`，并指向 `updates.github: "lianxin255/jumpboard"`（应用从本仓库 Releases 的 latest 读 `update-<platform>.json`）。
+- `mygo keygen` 生成的**公钥**已提交在 `mygo.config.ts` 的 `updates.publicKey`，并指向 `updates.github: "lianxin255/jumpboard"`（应用从本仓库 Releases 的 latest 读 `update-<platform>.json`）。
 - **私钥绝不进仓库**：它只存在两处——生成机的 `~/Library/Application Support/mygo/update-keys/mygo-update.key`，和 GitHub 仓库 secret `MYGO_UPDATER_PRIVATE_KEY`。`.gitignore` 与提交历史已核查无 `mygo-update.key`。
 
 ### ⚠️ 私钥保管（主人必读）
@@ -38,7 +40,7 @@ gh secret set MYGO_UPDATER_PRIVATE_KEY --repo lianxin255/jumpboard < mygo-update
 ### 发布一个新版本的流程
 
 1. `CHANGELOG.md` 加（或补全）`## x.y.z` 小节——构建时它成为更新说明，**没有该小节签名构建会直接失败**；
-2. `mygo.json` 的 `version` 改成 `x.y.z`；
+2. `mygo.config.ts` 的 `version` 改成 `x.y.z`；
 3. 提交、打 tag 并推送：`git tag vx.y.z && git push origin vx.y.z`；
 4. CI 产出 draft release → 检查产物 → **发布（publish）**。只有发布成 latest 后，已安装的应用才能检查到它（draft 不可见）。
 
@@ -57,4 +59,4 @@ gh secret set MYGO_UPDATER_PRIVATE_KEY --repo lianxin255/jumpboard < mygo-update
 | macOS | `MACOS_CERTIFICATE`（.p12 的 base64）、`MACOS_CERTIFICATE_PASSWORD`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_PASSWORD` | Apple Developer Program（付费账号）里的 Developer ID Application 证书，加 notarytool 的 app-specific password |
 | Windows | `WINDOWS_CERTIFICATE`（.pfx 的 base64）、`WINDOWS_CERTIFICATE_PASSWORD` | 代码签名证书（EV 或 OV），用 `osslsigncode` 签 |
 
-`mygo.json` 里对应加上 `macos.signingIdentity` 与 `macos.notarize`。
+`mygo.config.ts` 里对应加上 `macos.signingIdentity` 与 `macos.notarize`。

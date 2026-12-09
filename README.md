@@ -28,7 +28,7 @@
 
 ## 快速开始
 
-需要 Go 1.27 或更新版本。
+需要 Go 1.27 或更新版本。打包还需要 Bun 或 Node 22.6+：mygo 用它们求值 `mygo.config.ts`。
 
 ```sh
 make build      # 产出 mac 通用包与 Windows exe
