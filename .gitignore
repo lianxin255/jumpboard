@@ -18,6 +18,13 @@ cov.out
 mygo-update.key
 
 .zcode-site/
+.zcode-site.json
+
+# tool artifacts
+.artideck/
+.deja/
+.playwright-mcp/
+.v2c/
 
 # rapid writes failing inputs here
 internal/*/testdata/rapid/
