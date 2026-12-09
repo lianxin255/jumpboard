@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	njui "github.com/lianxin255/jumpboard/internal/ui"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // TestTerminalTabsOpenAndClose walks the tab row: a shell tab and a probe
@@ -16,7 +16,7 @@ import (
 func TestTerminalTabsOpenAndClose(t *testing.T) {
 	termLibReady(t)
 	a := testApp(t)
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
 
 	if err := tt.Click("终端"); err != nil {
@@ -98,7 +98,7 @@ func TestTerminalTabsOpenAndClose(t *testing.T) {
 func TestTerminalSerialPane(t *testing.T) {
 	termLibReady(t)
 	a := testApp(t)
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
 
 	if err := tt.Click("终端"); err != nil {

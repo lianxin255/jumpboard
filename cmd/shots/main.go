@@ -13,11 +13,10 @@ import (
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/model"
 	"github.com/lianxin255/jumpboard/internal/paths"
 	"github.com/lianxin255/jumpboard/internal/services"
-	njui "github.com/lianxin255/jumpboard/internal/ui"
 )
 
 // ttClickForShots performs a Tester click from a shot preparation, without
@@ -38,7 +37,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	a, err := appt.New(p)
+	a, err := app.New(p)
 	if err != nil {
 		panic(err)
 	}
@@ -82,8 +81,8 @@ func main() {
 		panic(err)
 	}
 	a.OpenForm(nil)
-	a.SetForm(appt.FormValues{
-		Name: "日志收集", Protocol: appt.ProtocolChoices[1],
+	a.SetForm(app.FormValues{
+		Name: "日志收集", Protocol: app.ProtocolChoices[1],
 		ListenPort: "5140", UpstreamHost: "10.0.1.50", UpstreamPort: "514",
 		HealthCheckEnabled:  true,
 		HealthCheckInterval: "30",
@@ -95,7 +94,7 @@ func main() {
 		panic(err)
 	}
 
-	shoot := func(name string, page appt.Page, theme appt.ThemeChoice, dark bool, prep func(*ui.Tester)) {
+	shoot := func(name string, page app.Page, theme app.ThemeChoice, dark bool, prep func(*ui.Tester)) {
 		// One app, many shots: overlays from a previous shot must close,
 		// or the next frame draws a dialog nobody asked for.
 		a.CloseForm()
@@ -103,7 +102,7 @@ func main() {
 		a.SetSnapshotView(nil)
 		a.SetPage(page)
 		a.SetTheme(theme)
-		tt := ui.NewTester(njui.NewView(a), 1280, 800)
+		tt := ui.NewTester(app.NewView(a), 1280, 800)
 		tt.SetDark(dark)
 		// A Tester takes its language from the app's, which the shots set
 		// above; without this the toolkit's own strings stay English.
@@ -139,18 +138,18 @@ func main() {
 	// impl-01..03 mirror the design exports: rules with the pending bar,
 	// the new-mapping dialog, and the access log. The dirty state is for
 	// the first two; the third applies it away first.
-	shoot("impl-01", appt.PageMappings, appt.ThemeLight, false, nil)
-	shoot("impl-02", appt.PageMappings, appt.ThemeLight, false, func(*ui.Tester) {
+	shoot("impl-01", app.PageMappings, app.ThemeLight, false, nil)
+	shoot("impl-02", app.PageMappings, app.ThemeLight, false, func(*ui.Tester) {
 		a.OpenForm(nil)
 	})
 	if err := a.Apply(); err != nil {
 		panic(err)
 	}
-	shoot("impl-03", appt.PageLogs, appt.ThemeLight, false, func(*ui.Tester) {
+	shoot("impl-03", app.PageLogs, app.ThemeLight, false, func(*ui.Tester) {
 		a.SetNginxLogRead(true)
 	})
-	shoot("mappings-dark", appt.PageMappings, appt.ThemeDark, true, nil)
-	shoot("mappings-light", appt.PageMappings, appt.ThemeLight, false, nil)
+	shoot("mappings-dark", app.PageMappings, app.ThemeDark, true, nil)
+	shoot("mappings-light", app.PageMappings, app.ThemeLight, false, nil)
 	// The first-run card, both themes: the wireframe empty state is the one
 	// screen a new user sees before anything exists, so it is worth a shot
 	// rather than only a test assertion.
@@ -168,8 +167,8 @@ func main() {
 		if err := a.Reload(); err != nil {
 			panic(err)
 		}
-		shoot("empty-light", appt.PageMappings, appt.ThemeLight, false, nil)
-		shoot("empty-dark", appt.PageMappings, appt.ThemeDark, true, nil)
+		shoot("empty-light", app.PageMappings, app.ThemeLight, false, nil)
+		shoot("empty-dark", app.PageMappings, app.ThemeDark, true, nil)
 		for _, r := range rows {
 			if _, err := a.Store.CreateMapping(a.ActiveWorkspace(), r); err != nil {
 				panic(err)
@@ -179,24 +178,24 @@ func main() {
 			panic(err)
 		}
 	}
-	shoot("scene-picker-dark", appt.PageMappings, appt.ThemeDark, true, func(tt *ui.Tester) {
+	shoot("scene-picker-dark", app.PageMappings, app.ThemeDark, true, func(tt *ui.Tester) {
 		if err := ttClickForShots(tt, "当前场景"); err != nil {
 			panic(err)
 		}
 	})
-	shoot("logs-dark", appt.PageLogs, appt.ThemeDark, true, nil)
-	shoot("history-light", appt.PageHistory, appt.ThemeLight, false, nil)
-	shoot("settings-dark", appt.PageSettings, appt.ThemeDark, true, nil)
-	shoot("settings-light", appt.PageSettings, appt.ThemeLight, false, nil)
-	shoot("form-dark", appt.PageMappings, appt.ThemeDark, true, func(*ui.Tester) {
+	shoot("logs-dark", app.PageLogs, app.ThemeDark, true, nil)
+	shoot("history-light", app.PageHistory, app.ThemeLight, false, nil)
+	shoot("settings-dark", app.PageSettings, app.ThemeDark, true, nil)
+	shoot("settings-light", app.PageSettings, app.ThemeLight, false, nil)
+	shoot("form-dark", app.PageMappings, app.ThemeDark, true, func(*ui.Tester) {
 		a.OpenForm(nil)
 	})
 	// The terminal page with no session open: the kind picker, the create
 	// button and the card that says what each kind is for. A session's grid
 	// needs the emulator library, so it is left to the e2e assertions rather
 	// than a shot — this is the page a first run shows.
-	shoot("terminal-dark", appt.PageTerminal, appt.ThemeDark, true, nil)
-	shoot("terminal-light", appt.PageTerminal, appt.ThemeLight, false, nil)
+	shoot("terminal-dark", app.PageTerminal, app.ThemeDark, true, nil)
+	shoot("terminal-light", app.PageTerminal, app.ThemeLight, false, nil)
 
 	// The chat page needs four frames: the door a user without AI lands
 	// on, and a conversation with drafts to import — both themes. The
@@ -206,8 +205,8 @@ func main() {
 	// configured AI adds the panel's button to the mappings page: an
 	// earlier SetAI would repaint the shots above with an entry only some
 	// users have.
-	shoot("chat-unconfigured-dark", appt.PageAIChat, appt.ThemeDark, true, nil)
-	shoot("chat-unconfigured-light", appt.PageAIChat, appt.ThemeLight, false, nil)
+	shoot("chat-unconfigured-dark", app.PageAIChat, app.ThemeDark, true, nil)
+	shoot("chat-unconfigured-light", app.PageAIChat, app.ThemeLight, false, nil)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reply := "两条映射如下：\n\n```json\n{\"drafts\":[" +
@@ -227,8 +226,8 @@ func main() {
 	if err := a.RunChatSync("把内网 MySQL 和 Redis 分别暴露到 9000/9001"); err != nil {
 		panic(err)
 	}
-	shoot("chat-ready-dark", appt.PageAIChat, appt.ThemeDark, true, nil)
-	shoot("chat-ready-light", appt.PageAIChat, appt.ThemeLight, false, nil)
+	shoot("chat-ready-dark", app.PageAIChat, app.ThemeDark, true, nil)
+	shoot("chat-ready-light", app.PageAIChat, app.ThemeLight, false, nil)
 
 	// An update draft shows the field-level old/new values, not another
 	// create card: this is the screenshot that catches a crowded head row
@@ -247,5 +246,5 @@ func main() {
 	if err := a.RunChatSync("把 MySQL 改成 9002，其他不动"); err != nil {
 		panic(err)
 	}
-	shoot("chat-update-light", appt.PageAIChat, appt.ThemeLight, false, nil)
+	shoot("chat-update-light", app.PageAIChat, app.ThemeLight, false, nil)
 }

@@ -7,15 +7,14 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/store"
-	njui "github.com/lianxin255/jumpboard/internal/ui"
 )
 
 // tester builds a Tester on the real view and app.
-func tester(t *testing.T, a *appt.App, w, h int) *ui.Tester {
+func tester(t *testing.T, a *app.App, w, h int) *ui.Tester {
 	t.Helper()
-	tt := ui.NewTester(njui.NewView(a), w, h)
+	tt := ui.NewTester(app.NewView(a), w, h)
 	tt.SetDark(true)
 	return tt
 }
@@ -242,11 +241,11 @@ func TestThemeSwitch(t *testing.T) {
 	openSettings(t, tt, "通用与外观")
 	for _, want := range []struct {
 		label string
-		theme appt.ThemeChoice
+		theme app.ThemeChoice
 	}{
-		{"亮色", appt.ThemeLight},
-		{"暗色", appt.ThemeDark},
-		{"跟随系统", appt.ThemeSystem},
+		{"亮色", app.ThemeLight},
+		{"暗色", app.ThemeDark},
+		{"跟随系统", app.ThemeSystem},
 	} {
 		if err := tt.Click(want.label); err != nil {
 			t.Fatalf("clicking %q: %v", want.label, err)
@@ -256,7 +255,7 @@ func TestThemeSwitch(t *testing.T) {
 			t.Errorf("theme after %q = %q, want %q", want.label, got, want.theme)
 		}
 	}
-	if got := a.Store.Setting("theme", ""); got != string(appt.ThemeSystem) {
+	if got := a.Store.Setting("theme", ""); got != string(app.ThemeSystem) {
 		t.Errorf("the theme was not stored: %q", got)
 	}
 }

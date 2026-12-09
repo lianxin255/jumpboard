@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/model"
 )
 
 // applyOneRule stands up one HTTP mapping end to end — created, applied,
 // and answering — so a test can get on with what it actually measures.
-func applyOneRule(t *testing.T, a *appt.App, name string) (listen int) {
+func applyOneRule(t *testing.T, a *app.App, name string) (listen int) {
 	t.Helper()
 	upPort, stopUp := upstream(t)
 	t.Cleanup(stopUp)

@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	appt "github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/model"
 )
 
@@ -23,7 +23,7 @@ const (
 
 // chatWithDrafts runs one round that ends in two pending drafts and waits
 // for the reply's card to be on screen.
-func chatWithDrafts(t *testing.T, w, h int) (*appt.App, *ui.Tester) {
+func chatWithDrafts(t *testing.T, w, h int) (*app.App, *ui.Tester) {
 	t.Helper()
 	a := testApp(t)
 	srv := fakeOpenAI(t, chatDraftReply)
@@ -121,7 +121,7 @@ func TestAIChatHistoryCardReadOnly(t *testing.T) {
 	// The snapshot is read-only from the app's side as well: the first
 	// reply's drafts are no longer pending and cannot be edited or dropped.
 	v = a.AIChatView()
-	var history []appt.AIDraft
+	var history []app.AIDraft
 	for _, turn := range v.Turns {
 		if turn.ID == firstReply && turn.Card != nil {
 			history = turn.Card.Drafts

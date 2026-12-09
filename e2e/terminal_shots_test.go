@@ -7,8 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
-	njui "github.com/lianxin255/jumpboard/internal/ui"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // The assertions below are the terminal page's visual ones. A terminal's
@@ -23,7 +22,7 @@ import (
 // There is no 全部关闭 without a tab to close.
 func TestTerminalPageEmptyStateRenders(t *testing.T) {
 	a := testApp(t)
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
 	tt.SetDark(true)
 	if err := tt.Click("终端"); err != nil {
@@ -51,7 +50,7 @@ func TestTerminalPageEmptyStateRenders(t *testing.T) {
 func TestTerminalShellGridPaintsItsOwnBackground(t *testing.T) {
 	termLibReady(t)
 	a := testApp(t)
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
 	tt.SetDark(true)
 	if err := tt.Click("终端"); err != nil {
@@ -70,7 +69,7 @@ func TestTerminalShellGridPaintsItsOwnBackground(t *testing.T) {
 	if !ok {
 		t.Fatalf("the terminal grid should be drawn: %v", tt.Texts())
 	}
-	canvas := njui.Dark().Canvas
+	canvas := app.Dark().Canvas
 	img := tt.Image()
 	for _, p := range [][2]int{
 		{int(r.X + r.W/2), int(r.Y + r.H - 24)},
@@ -106,8 +105,8 @@ func TestTerminalShellGridPaintsItsOwnBackground(t *testing.T) {
 func TestTerminalShellGridPaintsInLightThemeToo(t *testing.T) {
 	termLibReady(t)
 	a := testApp(t)
-	a.SetTheme(appt.ThemeLight)
-	v := njui.NewViewForTest(a)
+	a.SetTheme(app.ThemeLight)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
 	tt.SetDark(false)
 	if err := tt.Click("终端"); err != nil {
@@ -127,7 +126,7 @@ func TestTerminalShellGridPaintsInLightThemeToo(t *testing.T) {
 		t.Fatalf("the terminal grid should be drawn: %v", tt.Texts())
 	}
 	img := tt.Image()
-	canvas := njui.Light().Canvas
+	canvas := app.Light().Canvas
 	for _, p := range [][2]int{
 		{int(r.X + r.W/2), int(r.Y + r.H - 24)},
 		{int(r.X + 20), int(r.Y + r.H - 24)},
@@ -162,7 +161,7 @@ func TestTerminalProbeAndSerialPanesRender(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
 	tt.SetDark(true)
 	if err := tt.Click("终端"); err != nil {

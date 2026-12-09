@@ -3,7 +3,7 @@ package e2e
 import (
 	"testing"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/store"
 )
 
@@ -11,7 +11,7 @@ import (
 // page: it shows the default binding, a typed accelerator is saved and
 // shown, and a refused one surfaces its error while the old binding stays.
 //
-// The test app has no desktop, so appt.ApplyHotkey stays nil and a save
+// The test app has no desktop, so app.ApplyHotkey stays nil and a save
 // persists only — the same seam the appt tests use. What the desktop
 // refuses is driven here by the hook, which is exactly the error the card
 // shows.
@@ -22,7 +22,7 @@ func TestHotkeyCardEditsTheBinding(t *testing.T) {
 	tt := tester(t, a, 1200, 1400)
 
 	openSettings(t, tt, "快捷键")
-	if !tt.HasText(appt.DefaultHotkey) {
+	if !tt.HasText(app.DefaultHotkey) {
 		t.Fatalf("the card should show the default binding: %v", tt.Texts())
 	}
 	if !tt.HasText("⌘N") || !tt.HasText("新建映射") {
@@ -45,10 +45,10 @@ func TestHotkeyCardEditsTheBinding(t *testing.T) {
 	// A binding the desktop refuses: the hook's error shows on the card
 	// and the stored value stays. The field keeps what was typed, so the
 	// user can edit it.
-	appt.ApplyHotkey = func(oldAcc, newAcc string) error {
+	app.ApplyHotkey = func(oldAcc, newAcc string) error {
 		return errHotkeyTaken
 	}
-	t.Cleanup(func() { appt.ApplyHotkey = nil })
+	t.Cleanup(func() { app.ApplyHotkey = nil })
 	fillField(t, tt, "新快捷键", "CmdOrCtrl+Shift+X")
 	if err := tt.Click("保存快捷键"); err != nil {
 		t.Fatal(err)

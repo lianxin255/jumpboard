@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // streamingOpenAI streams `first` at once, then holds the stream open
@@ -42,7 +42,7 @@ func streamingOpenAI(t *testing.T, first, rest string) (*httptest.Server, chan s
 
 // openChat lands on the chat page and waits for its composer: the
 // field's label is what the tester can find — a placeholder is not text.
-func openChat(t *testing.T, a *appt.App, w, h int) *ui.Tester {
+func openChat(t *testing.T, a *app.App, w, h int) *ui.Tester {
 	t.Helper()
 	tt := tester(t, a, w, h)
 	tt.Click("AI 对话")

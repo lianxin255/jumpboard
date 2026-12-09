@@ -3,8 +3,8 @@ package e2e
 import (
 	"testing"
 
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/model"
-	njui "github.com/lianxin255/jumpboard/internal/ui"
 )
 
 // The Phase 1 mapping workbench: the forwarding relation as the row's
@@ -99,7 +99,7 @@ func TestMappingRowActionsFitWindow(t *testing.T) {
 			}
 			// The page's right pad is PagePadX; the table's last column
 			// ends there.
-			pad := float32(njui.PagePadX)
+			pad := float32(app.PagePadX)
 			if right := del.X + del.W; right > float32(size.width)-pad+1 {
 				t.Errorf("删除 is clipped: right edge %.0f past the table's %.0f", right, float32(size.width)-pad)
 			}
@@ -112,11 +112,11 @@ func TestMappingRowActionsFitWindow(t *testing.T) {
 			if !ok {
 				t.Fatalf("the row's switch is missing: %v", tt.Texts())
 			}
-			if d := sw.W - njui.SwitchWidth; d < -1 || d > 1 {
-				t.Errorf("the row's switch should be the standard %.0f wide, got %.0f", njui.SwitchWidth, sw.W)
+			if d := sw.W - app.SwitchWidth; d < -1 || d > 1 {
+				t.Errorf("the row's switch should be the standard %.0f wide, got %.0f", app.SwitchWidth, sw.W)
 			}
-			if d := sw.H - njui.SwitchHeight; d < -1 || d > 1 {
-				t.Errorf("the row's switch should be the standard %.0f tall, got %.0f", njui.SwitchHeight, sw.H)
+			if d := sw.H - app.SwitchHeight; d < -1 || d > 1 {
+				t.Errorf("the row's switch should be the standard %.0f tall, got %.0f", app.SwitchHeight, sw.H)
 			}
 			// The pair is a pair: the clone button is gone from the column.
 			if _, ok := tt.Find("克隆"); ok {

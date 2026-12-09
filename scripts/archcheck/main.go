@@ -30,19 +30,37 @@ func main() {
 }
 
 func run(base string) error {
-	for _, pkg := range []string{"internal/appt", "internal/ui"} {
-		before, err := gitSources(base, pkg)
-		if err != nil {
-			return err
+	// The refactor merges three packages into one; the merged package must
+	// declare exactly what the three declared before, so the union of their
+	// baseline sources is the shape to compare against.
+	for _, m := range []struct {
+		after  string
+		before []string
+	}{
+		{"internal/app", []string{"internal/appt", "internal/ui", "internal/native"}},
+	} {
+		before := map[string][]byte{}
+		for _, b := range m.before {
+			src, err := gitSources(base, b)
+			if err != nil {
+				return err
+			}
+			for name, data := range src {
+				key := b + "/" + name
+				if _, dup := before[key]; dup {
+					return fmt.Errorf("%s: %s declared in two baseline packages", m.after, name)
+				}
+				before[key] = data
+			}
 		}
-		after, err := diskSources(pkg)
+		after, err := diskSources(m.after)
 		if err != nil {
 			return err
 		}
 		if err := compare(before, after); err != nil {
-			return fmt.Errorf("%s: %w", pkg, err)
+			return fmt.Errorf("%s: %w", m.after, err)
 		}
-		fmt.Println(pkg + ": declarations match " + base)
+		fmt.Println(m.after + ": declarations match " + base)
 	}
 	return checkImports()
 }
@@ -104,6 +122,7 @@ func declarations(sources map[string][]byte) (map[string]declaration, error) {
 		if err != nil {
 			return nil, err
 		}
+		strip := stripFor(name)
 		var constraints []string
 		for _, line := range strings.Split(string(sources[name]), "\n") {
 			if strings.HasPrefix(line, "//go:build ") || strings.HasPrefix(line, "// +build ") {
@@ -118,11 +137,13 @@ func declarations(sources map[string][]byte) (map[string]declaration, error) {
 			if imp.Name != nil {
 				alias = imp.Name.Name
 			}
-			key := "import-binding:" + alias + ":" + imp.Path.Value + "@" + constraint
-			result[key] = declaration{code: imp.Path.Value, constraint: constraint}
+			// The icons subpackage moved with its parent package.
+			path := strings.Replace(imp.Path.Value, "/internal/ui/icons", "/internal/app/icons", 1)
+			key := "import-binding:" + alias + ":" + path + "@" + constraint
+			result[key] = declaration{code: path, constraint: constraint}
 			if imp.Name != nil && (imp.Name.Name == "_" || imp.Name.Name == ".") {
-				key := "import:" + name + ":" + imp.Name.Name + imp.Path.Value
-				result[key] = declaration{code: imp.Path.Value, constraint: constraint}
+				key := "import:" + name + ":" + imp.Name.Name + path
+				result[key] = declaration{code: path, constraint: constraint}
 			}
 		}
 		for _, decl := range f.Decls {
@@ -131,7 +152,7 @@ func declarations(sources map[string][]byte) (map[string]declaration, error) {
 			case *ast.FuncDecl:
 				key = "func:" + d.Name.Name
 				if d.Recv != nil {
-					key += ":" + canonical(fs, d.Recv.List[0].Type)
+					key += ":" + canonical(fs, d.Recv.List[0].Type, strip)
 				}
 			case *ast.GenDecl:
 				if d.Tok == token.IMPORT {
@@ -156,7 +177,7 @@ func declarations(sources map[string][]byte) (map[string]declaration, error) {
 			if _, exists := result[key]; exists {
 				return nil, fmt.Errorf("duplicate declaration %s in %s", key, name)
 			}
-			result[key] = declaration{code: canonical(fs, decl), constraint: constraint}
+			result[key] = declaration{code: canonical(fs, decl, strip), constraint: constraint}
 		}
 	}
 	return result, nil
@@ -183,7 +204,22 @@ func platformSuffix(name string) string {
 	return ""
 }
 
-func canonical(fs *token.FileSet, node ast.Node) string {
+// stripFor names the package qualifiers a baseline package used to reach
+// code that now lives in the same package. Only the file's own former
+// qualifier is stripped, so mygo's ui package keeps its ui. prefix.
+func stripFor(name string) map[string]bool {
+	switch {
+	case strings.HasPrefix(name, "internal/appt/"):
+		return map[string]bool{"appt": true}
+	case strings.HasPrefix(name, "internal/ui/"):
+		return map[string]bool{"appt": true}
+	case strings.HasPrefix(name, "internal/native/"):
+		return map[string]bool{"app": true, "appt": true, "njui": true}
+	}
+	return nil
+}
+
+func canonical(fs *token.FileSet, node ast.Node, strip map[string]bool) string {
 	var b bytes.Buffer
 	if err := printer.Fprint(&b, fs, node); err != nil {
 		panic(err)
@@ -192,18 +228,44 @@ func canonical(fs *token.FileSet, node ast.Node) string {
 	scanSet := token.NewFileSet()
 	s.Init(scanSet.AddFile("", -1, b.Len()), b.Bytes(), nil, 0)
 	var out strings.Builder
+	pending := ""
+	prev := token.ILLEGAL
+	write := func(tok token.Token, lit string) {
+		out.WriteString(tok.String())
+		out.WriteByte(':')
+		out.WriteString(strconv.Quote(lit))
+		out.WriteByte('\n')
+		prev = tok
+	}
+	flush := func() {
+		if pending != "" {
+			write(token.IDENT, pending)
+			pending = ""
+		}
+	}
 	for {
 		_, tok, lit := s.Scan()
 		if tok == token.EOF {
+			flush()
 			break
 		}
 		if tok == token.COMMENT {
 			continue
 		}
-		out.WriteString(tok.String())
-		out.WriteByte(':')
-		out.WriteString(strconv.Quote(lit))
-		out.WriteByte('\n')
+		if pending != "" {
+			if tok == token.PERIOD {
+				pending = ""
+				continue
+			}
+			flush()
+		}
+		// A qualifier follows a value or a type, never a dot: d.app is a
+		// field read and stays, app.X is the merged package and goes.
+		if tok == token.IDENT && strip[lit] && prev != token.PERIOD {
+			pending = lit
+			continue
+		}
+		write(tok, lit)
 	}
 	return out.String()
 }
@@ -218,16 +280,43 @@ func compare(before, after map[string][]byte) error {
 		return err
 	}
 	var changes []string
+	mergedImport := func(key string) bool {
+		if !strings.HasPrefix(key, "import-binding:") {
+			return false
+		}
+		for _, path := range []string{"internal/appt", "internal/ui", "internal/native"} {
+			if strings.Contains(key, "/"+path+"\"") {
+				return true
+			}
+		}
+		return false
+	}
 	for key, value := range a {
 		if other, ok := b[key]; !ok {
+			if mergedImport(key) {
+				continue
+			}
 			changes = append(changes, "missing "+key)
 		} else if value != other {
 			changes = append(changes, "changed "+key)
 		}
 	}
+	// Run, its Options and the two helpers main used to declare are the
+	// merged entry point's own code; everything else must be a move.
+	allowedAdditions := map[string]bool{
+		`func:Run@`:                  true,
+		`func:fail@`:                 true,
+		`func:mustBuiltinTemplates@`: true,
+		`type:Options@`:              true,
+		`import-binding::"io/fs"@`:   true,
+		`import-binding:_:"github.com/egoist/mygo/locales/zh-Hans"@`:           true,
+		`import:internal/app/run.go:_"github.com/egoist/mygo/locales/zh-Hans"`: true,
+	}
 	for key := range b {
 		if _, ok := a[key]; !ok {
-			changes = append(changes, "added "+key)
+			if !allowedAdditions[key] {
+				changes = append(changes, "added "+key)
+			}
 		}
 	}
 	if err := compareFileAliases(before, after, &changes); err != nil {
@@ -312,7 +401,7 @@ func checkImports() error {
 			continue
 		}
 		for _, imp := range p.Imports {
-			for _, forbidden := range []string{"appt", "ui", "native"} {
+			for _, forbidden := range []string{"app"} {
 				if imp == prefix+forbidden || strings.HasPrefix(imp, prefix+forbidden+"/") {
 					return fmt.Errorf("forbidden dependency: %s -> %s", p.ImportPath, imp)
 				}

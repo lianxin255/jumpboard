@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // chooseRows picks rows by name on the band the 协议 column carries — the
@@ -34,7 +34,7 @@ func chooseRows(t *testing.T, tt *ui.Tester, names ...string) {
 }
 
 // ruleEnabled reads one rule's switch from the store.
-func ruleEnabled(t *testing.T, a *appt.App, name string) bool {
+func ruleEnabled(t *testing.T, a *app.App, name string) bool {
 	t.Helper()
 	list, err := a.Store.ListMappings(a.ActiveWorkspace())
 	if err != nil {
@@ -50,7 +50,7 @@ func ruleEnabled(t *testing.T, a *appt.App, name string) bool {
 }
 
 // seedNames puts the named rules in the store and reloads the app.
-func seedNames(t *testing.T, a *appt.App, names ...string) {
+func seedNames(t *testing.T, a *app.App, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		if _, err := a.Store.CreateMapping(a.ActiveWorkspace(), streamRule(t, name)); err != nil {

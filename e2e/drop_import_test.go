@@ -6,9 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
-	njui "github.com/lianxin255/jumpboard/internal/ui"
-
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/model"
 	"github.com/lianxin255/jumpboard/internal/nginx"
 )
@@ -16,9 +14,9 @@ import (
 // dropAndAwait runs the drop the way the drop zone does — through the
 // view, onto the background goroutine — and waits for the store to hold
 // n mappings, bounded, because the import lands after the call returns.
-func dropAndAwait(t *testing.T, a *appt.App, n int, paths ...string) {
+func dropAndAwait(t *testing.T, a *app.App, n int, paths ...string) {
 	t.Helper()
-	njui.DropFilesForTest(a, paths)
+	app.DropFilesForTest(a, paths)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if list, _ := a.Store.ListMappings(a.ActiveWorkspace()); len(list) == n {
@@ -70,7 +68,7 @@ func TestDropRejectsUnknownExtension(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	njui.DropFilesForTest(a, []string{path})
+	app.DropFilesForTest(a, []string{path})
 
 	// The refusal lands as a toast once the background pass finishes.
 	tt := tester(t, a, 1200, 760)
@@ -102,7 +100,7 @@ func TestDropJSONAsksBeforeReplacing(t *testing.T) {
 	}
 
 	tt := tester(t, a, 1200, 760)
-	njui.DropFilesForTest(a, []string{path})
+	app.DropFilesForTest(a, []string{path})
 
 	// The dialog a paste raises is the one the drop raises now; it is
 	// the only place that says what the backup is.

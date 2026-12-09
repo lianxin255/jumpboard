@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // TestSettingsUpdateCardDevBuild checks what a development build says: the
@@ -37,8 +37,8 @@ func TestSettingsUpdateCheckAndInstall(t *testing.T) {
 	a := testApp(t)
 	a.AppVersion = "1.2.0"
 	var relaunched atomic.Bool
-	a.CheckUpdate = func(context.Context) (*appt.UpdateInfo, error) {
-		return &appt.UpdateInfo{Version: "1.3.0", Notes: "### 摘要\n修复了导出的问题。"}, nil
+	a.CheckUpdate = func(context.Context) (*app.UpdateInfo, error) {
+		return &app.UpdateInfo{Version: "1.3.0", Notes: "### 摘要\n修复了导出的问题。"}, nil
 	}
 	a.InstallUpdate = func(_ context.Context, progress func(float64)) error {
 		progress(0.5)

@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	njui "github.com/lianxin255/jumpboard/internal/ui"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // TestHeaderClearsTheWindowControls checks that the trailing actions in the
@@ -22,7 +22,7 @@ func TestHeaderClearsTheWindowControls(t *testing.T) {
 	bar := ui.TitleBar{Height: 32, Right: 138}
 
 	a := testApp(t)
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, windowW, 760)
 	tt.SetTitleBar(bar)
 	tt.Frame()
@@ -47,7 +47,7 @@ func TestHeaderClearsTheWindowControls(t *testing.T) {
 // usual inset, which the second half asserts.
 func TestSidebarBrandClearsTheTrafficLights(t *testing.T) {
 	a := testApp(t)
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 
 	mac := ui.NewTester(v.Draw, 1280, 760)
 	mac.SetTitleBar(ui.TitleBar{Height: 28, Left: 72})

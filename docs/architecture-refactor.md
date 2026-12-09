@@ -1,6 +1,16 @@
 # JumpBoard 架构重构设计
 
-状态：已批准并连续实施中；appt 职责归位已通过声明等价和整包测试，UI 迁移与统一验收进行中。当前导航见 [OVERVIEW](../OVERVIEW.md)。
+状态：第一阶段（appt/UI 文件职责归位）已完成并推送；第二阶段按 mygo-music 合并包结构，见下节。当前导航见 [OVERVIEW](../OVERVIEW.md)。
+
+## 第二次对齐：mygo-music（当前结构）
+
+用户要求按 [mygo-music](https://github.com/egoist/mygo-music)（读取版本 `916e356`）的模块组织重构。对齐结果：
+
+- `internal/appt`、`internal/ui`、`internal/native` 合并为 `internal/app`：状态、视图与桌面集成同包，视图文件按功能命名为 `ui_*.go`，对应参考仓库的 `x.go` + `ui_x.go` 约定；图标在 `internal/app/icons`。
+- `main.go` 只保留 `go:embed` 资源与 `app.Run(app.Options{...})`，装配逻辑在 `internal/app/run.go`。
+- 领域包（engine、store、nginx、ai、services、serial、model、paths）保持不变，且不反向依赖 `internal/app`。
+- `App` 与 `View` 仍是两个类型，共享状态、锁与 `Snapshot` 读值不变；合并包不等于解耦。
+- 验收：声明等价门禁按基线三包并集比较；20 场景、40 个无障碍树与截图产物与上一轮逐字节相同；整包测试、竞态检测与证据位置见 `.artideck/sdd/mygo-alignment/`（本地证据，不提交）。
 
 ## 目标与约束
 

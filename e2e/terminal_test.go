@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
-	njui "github.com/lianxin255/jumpboard/internal/ui"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // termLibReady reports whether the terminal emulator's library can load.
@@ -31,7 +31,7 @@ func termLibReady(t *testing.T) {
 func TestTerminalShellRuns(t *testing.T) {
 	termLibReady(t)
 	a := testApp(t)
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
 
 	if err := tt.Click("终端"); err != nil {
@@ -121,7 +121,7 @@ func TestTerminalProbeConnects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v := njui.NewViewForTest(a)
+	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
 	if err := tt.Click("终端"); err != nil {
 		t.Fatal(err)

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/model"
 	"github.com/lianxin255/jumpboard/internal/paths"
 	"github.com/lianxin255/jumpboard/internal/services"
@@ -19,7 +19,7 @@ import (
 //
 // JUMPBOARD_DATA_ROOT scopes the data, and the paths package honors it, so the
 // test never touches the user's real data.
-func testApp(t *testing.T) *appt.App {
+func testApp(t *testing.T) *app.App {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("JUMPBOARD_DATA_ROOT", root)
@@ -31,7 +31,7 @@ func testApp(t *testing.T) *appt.App {
 		t.Fatalf("resolving paths: %v", err)
 	}
 
-	a, err := appt.New(p)
+	a, err := app.New(p)
 	if err != nil {
 		t.Fatalf("building the app: %v", err)
 	}

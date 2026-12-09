@@ -96,14 +96,13 @@ data/
 从 [架构导航](OVERVIEW.md) 阅读启动、应用动作和界面职责；[重构说明](docs/architecture-refactor.md) 记录参考依据、迁移边界和验证方式。
 
 ```
-main.go                     启动、单实例、退出钩子
+main.go                     嵌入资源并调用 app.Run
 internal/model/             纯类型与校验（端口、IP/CIDR、proxy_pass、注入字符）
 internal/store/             SQLite：schema 与原 Electron 版一致 + 各表读写
 internal/engine/            转发引擎：TCP/UDP 转发、HTTP/HTTPS 反代、白名单、访问日志
 internal/nginx/             nginx.conf 生成与解析（导出、快照回滚），含 golden 测试
 internal/services/          健康检查、日志尾部读取、模板、导入导出、操作日志
-internal/appt/              应用状态与动作：界面与数据之间的那一层
-internal/ui/                mygo 原生界面：4 个页面 + 弹层 + 亮暗主题 + AI 面板
+internal/app/               应用状态、动作、mygo 界面与托盘：按功能拆成 x.go + ui_x.go
 internal/ai/                OpenAI 兼容客户端 + 草稿校验
 e2e/                        端到端测试（界面 / 真实转发 / AI / 数据）
 cmd/shots/                  无窗口渲染截图

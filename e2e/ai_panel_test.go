@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // refusingGateway is an endpoint that answers 500 on everything, so a
@@ -41,7 +41,7 @@ func TestAIMappingEntryGoesToChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.Page() != appt.PageAIChat {
+	if a.Page() != app.PageAIChat {
 		t.Fatalf("the entry should land on the AI chat page, got %v", a.Page())
 	}
 	for _, want := range []string{"发送", "开始新的对话"} {
@@ -102,7 +102,7 @@ func TestAIMappingWalkthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.Page() != appt.PageAIChat {
+	if a.Page() != app.PageAIChat {
 		t.Fatalf("the entry should land on the AI chat page, got %v", a.Page())
 	}
 

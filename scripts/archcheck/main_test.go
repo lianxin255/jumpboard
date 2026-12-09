@@ -71,3 +71,34 @@ func TestAliasedImportMovesFreely(t *testing.T) {
 		t.Fatalf("moving a declaration with its aliased import was rejected: %v", err)
 	}
 }
+
+func TestMergedPackageQualifiersAreNormalized(t *testing.T) {
+	before := map[string][]byte{
+		"internal/appt/a.go": []byte("package appt\ntype View struct{}\nfunc F() *View { return &View{} }\n"),
+		"internal/ui/b.go":   []byte("package ui\nimport \"github.com/lianxin255/jumpboard/internal/appt\"\nfunc G(v *appt.View) { F() }\n"),
+	}
+	after := map[string][]byte{
+		"internal/app/c.go": []byte("package app\ntype View struct{}\nfunc F() *View { return &View{} }\nfunc G(v *View) { F() }\n"),
+	}
+	if err := compare(before, after); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFieldNamedAppSurvivesQualifierStripping(t *testing.T) {
+	before := map[string][]byte{
+		"internal/native/a.go": []byte("package native\ntype App struct{}\ntype Dock struct{ app *App }\nfunc (d *Dock) F() { d.app.SetPage(1); app.Other() }\n"),
+	}
+	after := map[string][]byte{
+		"internal/app/b.go": []byte("package app\ntype App struct{}\ntype Dock struct{ app *App }\nfunc (d *Dock) F() { d.app.SetPage(1); Other() }\n"),
+	}
+	if err := compare(before, after); err != nil {
+		t.Fatal(err)
+	}
+	broken := map[string][]byte{
+		"internal/app/b.go": []byte("package app\ntype App struct{}\ntype Dock struct{ app *App }\nfunc (d *Dock) F() { d.SetPage(1); Other() }\n"),
+	}
+	if err := compare(before, broken); err == nil {
+		t.Fatal("dropping the field read was accepted")
+	}
+}

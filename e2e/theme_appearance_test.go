@@ -5,18 +5,17 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/lianxin255/jumpboard/internal/appt"
-	njui "github.com/lianxin255/jumpboard/internal/ui"
+	"github.com/lianxin255/jumpboard/internal/app"
 )
 
 // TestFollowSystemShowsTheDesktopAppearance checks that the "跟随系统"
 // choice uses the desktop's appearance rather than a fixed one.
 func TestFollowSystemShowsTheDesktopAppearance(t *testing.T) {
 	a := testApp(t)
-	a.SetTheme(appt.ThemeSystem)
+	a.SetTheme(app.ThemeSystem)
 
 	for _, dark := range []bool{true, false} {
-		tt := ui.NewTester(njui.NewView(a), 900, 600)
+		tt := ui.NewTester(app.NewView(a), 900, 600)
 		tt.SetDark(dark)
 		tt.Frame()
 		// The frame paints the palette the tokens picked; the accent is
@@ -35,18 +34,18 @@ func TestFollowSystemShowsTheDesktopAppearance(t *testing.T) {
 // TestForcedThemeIgnoresTheDesktop checks the two fixed choices.
 func TestForcedThemeIgnoresTheDesktop(t *testing.T) {
 	a := testApp(t)
-	a.SetTheme(appt.ThemeDark)
+	a.SetTheme(app.ThemeDark)
 
 	// Even a light desktop shows the dark palette.
-	tt := ui.NewTester(njui.NewView(a), 900, 600)
+	tt := ui.NewTester(app.NewView(a), 900, 600)
 	tt.SetDark(false)
 	tt.Frame()
 	if c := tt.Image().RGBAAt(5, 5); c.R > 40 {
 		t.Errorf("a forced dark theme should stay dark on a light desktop, got %v", c)
 	}
 
-	a.SetTheme(appt.ThemeLight)
-	tt = ui.NewTester(njui.NewView(a), 900, 600)
+	a.SetTheme(app.ThemeLight)
+	tt = ui.NewTester(app.NewView(a), 900, 600)
 	tt.SetDark(true)
 	tt.Frame()
 	if c := tt.Image().RGBAAt(5, 5); c.R < 150 {
@@ -58,9 +57,9 @@ func TestForcedThemeIgnoresTheDesktop(t *testing.T) {
 // desktop changes, which the toolkit reports.
 func TestForceDarkFromTheDesktop(t *testing.T) {
 	a := testApp(t)
-	a.SetTheme(appt.ThemeSystem)
+	a.SetTheme(app.ThemeSystem)
 
-	tt := ui.NewTester(njui.NewView(a), 900, 600)
+	tt := ui.NewTester(app.NewView(a), 900, 600)
 	tt.SetDark(true)
 	tt.Frame()
 	darkCorner := tt.Image().RGBAAt(5, 5)

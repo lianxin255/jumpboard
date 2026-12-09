@@ -3,8 +3,8 @@ package e2e
 import (
 	"testing"
 
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/model"
-	njui "github.com/lianxin255/jumpboard/internal/ui"
 )
 
 // The Phase 1 shell: the rail's width, the one status row every page
@@ -21,7 +21,7 @@ func TestSidebarRailWidth(t *testing.T) {
 	tt := tester(t, a, 1280, 800)
 	tt.Frame()
 	img := tt.Image()
-	want := njui.Dark()
+	want := app.Dark()
 	if got := img.RGBAAt(200, 300); !sameColor(got, want.Sidebar) {
 		t.Errorf("the rail should still paint its color at x=200: got %v", got)
 	}
@@ -43,11 +43,11 @@ func TestEngineFooterMasterSwitch(t *testing.T) {
 	if !ok {
 		t.Fatalf("the master switch is missing: %v", tt.Texts())
 	}
-	if d := sw.W - njui.SwitchWidth; d < -1 || d > 1 {
-		t.Errorf("the master switch should be the standard %.0f wide, got %.0f", njui.SwitchWidth, sw.W)
+	if d := sw.W - app.SwitchWidth; d < -1 || d > 1 {
+		t.Errorf("the master switch should be the standard %.0f wide, got %.0f", app.SwitchWidth, sw.W)
 	}
-	if d := sw.H - njui.SwitchHeight; d < -1 || d > 1 {
-		t.Errorf("the master switch should be the standard %.0f tall, got %.0f", njui.SwitchHeight, sw.H)
+	if d := sw.H - app.SwitchHeight; d < -1 || d > 1 {
+		t.Errorf("the master switch should be the standard %.0f tall, got %.0f", app.SwitchHeight, sw.H)
 	}
 	// The rail is 216 + its border; the switch sits inside it, right of
 	// the service's name.
@@ -269,7 +269,7 @@ func TestSidebarActiveNavIsSolid(t *testing.T) {
 	}
 	waitFor(t, tt, "the logs page", func() bool { return tt.HasText("操作日志") })
 	img := tt.Image()
-	tok := njui.Dark()
+	tok := app.Dark()
 	// The nav item is the first 日志 on screen: the rail draws before the
 	// window bar's own title says it again.
 	nav, ok := tt.Find("日志")
@@ -371,8 +371,8 @@ func TestMappingSceneSelect(t *testing.T) {
 	if !ok {
 		t.Fatalf("the scene trigger is missing: %v", tt.Texts())
 	}
-	if d := trigger.H - njui.ControlHeight; d < -1 || d > 1 {
-		t.Errorf("the scene selector should be the standard %.0f high, got %.0f", njui.ControlHeight, trigger.H)
+	if d := trigger.H - app.ControlHeight; d < -1 || d > 1 {
+		t.Errorf("the scene selector should be the standard %.0f high, got %.0f", app.ControlHeight, trigger.H)
 	}
 	if !tt.HasText("默认") || !tt.HasText("管理场景") {
 		t.Errorf("the trigger and its separate management action are missing: %v", tt.Texts())
