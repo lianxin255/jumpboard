@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-11-25
+
+### Added — AI 对话重做
+
+- **对话优先布局**：AI 页改为会话列表在左、对话占主位；映射草稿不再是常驻的第二栏，改为回复内的卡片，点开才是审阅面板。窄窗下会话列表变浮层，审阅面板不遮输入框
+- **会话管理**：按场景隔离的会话列表——新对话、切换、删除、最近排序；存储新增会话表并把每条对话与草稿归属到会话，旧数据读取时自动收养
+- **多行输入**：输入框随内容长高（上限后内部滚动），Enter 发送、Shift+Enter 换行，中文输入法组合期间不误发；空消息不可发送
+- **生成控制**：回复生成中可「停止」，已收到的部分保留；支持重试、重新生成、修改提问，都基于同一提问重跑，不重复用户消息
+- **并发安全**：切换会话或场景时取消在途请求，晚到的流式结果按代号丢弃，不会写进别的对话
+- **草稿生命周期**：改提问或重新生成会作废对应草稿；停止或失败时不补齐草稿，避免半截配置被导入；旧草稿只读回看
+- **会话标题**：取首条提问前 28 字（原 18 字），列表与头部单行省略
+
+### Changed — 视觉收敛
+
+- 二级头部把「本次使用：最近对话 + 当前场景映射摘要」长条收成「上下文」入口，完整说明移入悬停与展开面板；「清空」降为文字级动作
+- 左栏「新对话」改为列表首行的导航行，场景信息退成一行说明，会话行成为栏中唯一的实心元素
+- 消息区上下留白、去掉输入框下方与占位符重复的按键提示；空态建议改为同宽同列；草稿状态 tag 回到卡片标题行
+
 ## [1.2.1] — 2026-11-11
 
 ### Added — 终端 v2
@@ -132,6 +150,7 @@ Tauri 方案在 Windows 上遇到 WebView2 Runtime 缺失和 VCRUNTIME 依赖问
 - Windows 绿色版打包
 - 215 个测试
 
-[Unreleased]: https://github.com/lianxin255/jumpboard/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/lianxin255/jumpboard/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/lianxin255/jumpboard/releases/tag/v1.3.0
 [1.2.0]: https://github.com/lianxin255/jumpboard/releases/tag/v1.2.0
 [1.0.0]: https://github.com/lianxin255/jumpboard/releases/tag/v1.0.0
