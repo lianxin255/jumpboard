@@ -29,4 +29,4 @@ mygo-update.key
 # rapid writes failing inputs here
 internal/*/testdata/rapid/
 *.test
-testdata/
+/testdata/

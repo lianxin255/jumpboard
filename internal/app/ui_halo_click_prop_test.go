@@ -1,9 +1,6 @@
 package app
 
 import (
-	"os"
-	"sort"
-	"strconv"
 	"testing"
 	"time"
 
@@ -11,86 +8,45 @@ import (
 	"pgregory.net/rapid"
 )
 
-// TEMPORARY PROBE — to be restored from /tmp/jb-halo/orig_test.go.
+// TestPropHaloSweepPassesClicksThrough: while the halo sweeps the page, at
+// whatever progress and window size, a click on a control under it reaches
+// the same element as with no sweep and fires exactly once — also with the
+// band right over the control — and so does a click once the sweep is over.
+// 6eca4c0: the sweep's layers took the click themselves, so 应用配置 did
+// nothing while the band was on screen.
 func TestPropHaloSweepPassesClicksThrough(t *testing.T) {
 	a := formApp(t)
 	var midSweep, onBand, afterSweep int
-	var frames int
-	var drawNS int64
-	type sec struct {
-		n int
-		d time.Duration
-		f int
-	}
-	secs := map[string]*sec{}
-	mark := func(name string) func() {
-		start, f0 := time.Now(), frames
-		return func() {
-			s := secs[name]
-			if s == nil {
-				s = &sec{}
-				secs[name] = s
-			}
-			s.n++
-			s.d += time.Since(start)
-			s.f += frames - f0
-		}
-	}
 	rapid.Check(t, func(t *rapid.T) {
 		width := rapid.IntRange(960, 2560).Draw(t, "width")
 		height := rapid.IntRange(640, 1600).Draw(t, "height")
 		step := time.Duration(rapid.IntRange(8, 300).Draw(t, "stepMs")) * time.Millisecond
-		if w, err := strconv.Atoi(os.Getenv("JB_HALO_W")); err == nil {
-			width = w
-		}
-		if h, err := strconv.Atoi(os.Getenv("JB_HALO_H")); err == nil {
-			height = h
-		}
-		if ms, err := strconv.Atoi(os.Getenv("JB_HALO_STEP")); err == nil {
-			step = time.Duration(ms) * time.Millisecond
-		}
 
-		t0, f0 := time.Now(), frames
 		v := NewViewForTest(a)
-		var tt *ui.Tester
-		func() {
-			defer mark("1 NewTester")()
-			tt = ui.NewTester(func(c *ui.Context) {
-				n := time.Now()
-				v.Draw(c)
-				drawNS += int64(time.Since(n))
-				frames++
-			}, width, height)
-		}()
+		tt := ui.NewTester(v.Draw, width, height)
 		a.SetPage(PageLogs)
-		func() { defer mark("2 setup Frame (logs)")(); tt.Frame() }()
+		tt.Frame()
 		a.SetPage(PageMappings)
 
 		apply := func(when string, progress float32) {
 			// The last frame may predate the end of the apply before it,
 			// when the header still showed its spinner above the buttons.
-			func() { defer mark("apply a: Frame before")(); tt.Frame() }()
+			tt.Frame()
 			before := snapshotIDs(t, a)
-			func() {
-				defer mark("apply b: Click")()
-				if err := tt.Click("应用配置"); err != nil {
-					t.Fatalf("%s, window %dx%d, progress %.3f: %v", when, width, height, progress, err)
-				}
-			}()
+			if err := tt.Click("应用配置"); err != nil {
+				t.Fatalf("%s, window %dx%d, progress %.3f: %v", when, width, height, progress, err)
+			}
 			// The frame a window's loop draws after the release; the
 			// Tester's clock stands still until Advance.
-			func() { defer mark("apply c: Frame after")(); tt.Frame() }()
+			tt.Frame()
 			busySeen := a.BusyAction()
-			func() {
-				defer mark("apply d: wait busy")()
-				deadline := time.Now().Add(10 * time.Second)
-				for a.BusyAction() != "" {
-					if time.Now().After(deadline) {
-						t.Fatalf("%s: 应用配置 did not finish", when)
-					}
-					time.Sleep(2 * time.Millisecond)
+			deadline := time.Now().Add(10 * time.Second)
+			for a.BusyAction() != "" {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s: 应用配置 did not finish", when)
 				}
-			}()
+				time.Sleep(2 * time.Millisecond)
+			}
 			after := snapshotIDs(t, a)
 			fired := len(after) - len(before)
 			for id := range before {
@@ -109,8 +65,8 @@ func TestPropHaloSweepPassesClicksThrough(t *testing.T) {
 			if i > 200 {
 				t.Fatalf("window %dx%d, step %v: the sweep does not start", width, height, step)
 			}
-			func() { defer mark("3 start: Frame")(); tt.Frame() }()
-			func() { defer mark("3 start: Advance")(); tt.Advance(step) }()
+			tt.Frame()
+			tt.Advance(step)
 		}
 		if !sweep.Live() {
 			t.Fatalf("window %dx%d, step %v: the sweep ended before it was mid-way, at progress %.3f", width, height, step, sweep.progress)
@@ -140,8 +96,8 @@ func TestPropHaloSweepPassesClicksThrough(t *testing.T) {
 			if d < time.Millisecond {
 				d = time.Millisecond
 			}
-			func() { defer mark("4 band: Advance")(); tt.Advance(d) }()
-			func() { defer mark("4 band: Frame")(); tt.Frame() }()
+			tt.Advance(d)
+			tt.Frame()
 		}
 		if sweep.Live() && sweep.progress < to {
 			apply("with the band over it", sweep.progress)
@@ -152,12 +108,11 @@ func TestPropHaloSweepPassesClicksThrough(t *testing.T) {
 			if i > 200 {
 				t.Fatalf("window %dx%d, step %v: the sweep does not end", width, height, step)
 			}
-			func() { defer mark("5 end: Advance")(); tt.Advance(step) }()
-			func() { defer mark("5 end: Frame")(); tt.Frame() }()
+			tt.Advance(step)
+			tt.Frame()
 		}
 		apply("after the sweep", sweep.progress)
 		afterSweep++
-		t.Logf("check %dx%d step=%v frames=%d checkTime=%v", width, height, step, frames-f0, time.Since(t0))
 	})
 	// Most draws have the band on the button at some frame; a sweep that was
 	// stepped past it in one frame has none, and a long step makes many.
@@ -165,16 +120,6 @@ func TestPropHaloSweepPassesClicksThrough(t *testing.T) {
 		t.Fatalf("vacuous: %d clicks mid-sweep, %d with the band over the button, %d after", midSweep, onBand, afterSweep)
 	}
 	t.Logf("%d clicks mid-sweep, %d with the band over the button, %d after", midSweep, onBand, afterSweep)
-	names := make([]string, 0, len(secs))
-	for n := range secs {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		s := secs[n]
-		t.Logf("PROBE %-28s calls=%-6d frames=%-6d time=%v (draw %v)", n, s.n, s.f, s.d.Round(time.Millisecond), time.Duration(drawNS).Round(time.Millisecond))
-	}
-	t.Logf("PROBE total frames=%d draw time=%v", frames, time.Duration(drawNS).Round(time.Millisecond))
 }
 
 // snapshotIDs lists the configuration snapshots on record; one is added per
