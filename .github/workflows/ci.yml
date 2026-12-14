@@ -10,17 +10,25 @@ permissions:
 
 jobs:
   test:
-    name: Test on ${{ matrix.os }}
+    name: Test ${{ matrix.suite }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     # Under the race detector the suite is a whole-run budget: on a Windows
     # runner internal/store took 1516s and internal/app did not finish inside
     # the 2400s the run was given, on macOS internal/app alone took 1793s. The
     # per-test budget therefore has to cover the sum, not the package.
+    #
+    # The suite runs as two jobs per OS — internal/app alone, everything else
+    # beside it — because that package is over half the time and the rest was
+    # queuing behind it on two cores: the Windows run finished its tests with
+    # about eleven minutes of the job budget left. Each job keeps the same
+    # 90-minute per-test budget, so the split buys wall-clock margin instead
+    # of trimming iterations.
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+        suite: [app, rest]
         # The packaging step builds the app the release workflow ships, on
         # the platform it ships it for — a PR that compiles but cannot be
         # packaged is caught here, before a tag ever runs the real thing.
@@ -35,7 +43,9 @@ jobs:
         with:
           go-version-file: go.mod
       # Packaging evaluates mygo.config.ts, which needs Bun (or Node 22.6+).
-      - uses: oven-sh/setup-bun@v2
+      # Only the rest job packages, so only it needs Bun.
+      - if: matrix.suite == 'rest'
+        uses: oven-sh/setup-bun@v2
       - name: Vet every platform
         run: |
           go vet ./...
@@ -43,11 +53,20 @@ jobs:
       # forty minutes on a Windows runner, and running packages side by side
       # pushed it past its own timeout with the rest of the suite competing
       # for two cores.
-      - name: Unit and end-to-end tests
-        run: go test ./... -race -count=1 -timeout 90m -p 1
-      - name: Build the app
+      - if: matrix.suite == 'app'
+        name: Unit tests (internal/app)
+        run: go test ./internal/app/ -race -count=1 -timeout 90m -p 1
+      - if: matrix.suite == 'rest'
+        shell: bash
+        name: Unit and end-to-end tests (rest)
+        run: |
+          pkgs=$(go list ./... | grep -v '^github.com/lianxin255/jumpboard/internal/app$')
+          test -n "$pkgs"
+          go test $pkgs -race -count=1 -timeout 90m -p 1
+      - if: matrix.suite == 'rest'
+        name: Build the app
         run: |
           go build ./...
-      - name: Package the app
+      - if: matrix.suite == 'rest'
+        name: Package the app
         run: go tool mygo build -platform ${{ matrix.mygo-platform }}
-
