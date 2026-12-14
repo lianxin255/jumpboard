@@ -94,7 +94,7 @@ func TestPropDisabledButtonsPaintTheirFace(t *testing.T) {
 					fewest[ki][d] = covered
 				}
 				if kind.iconic {
-					if _, given := inkToward(off, face, ink); given {
+					if sumsLeadTo(off, face, ink) {
 						t.Fatalf("disabled %s: the icon still leads to the ink it was given, #%02X%02X%02X", where, ink.R, ink.G, ink.B)
 					}
 				}
@@ -193,14 +193,63 @@ func lessColor(a, b color.RGBA) bool {
 	return a.B < b.B
 }
 
+// inkSlack is how far, in levels, a pixel may sit off the ground or past the
+// ink on account of rounding.
+const inkSlack = 6
+
 // inkToward reports how much ink r in img carries, in whole pixels, and
-// whether it leads from the ground under it toward ink: a mark painted in
-// ink covers each pixel partly or wholly, and its pixels add up along that
-// one line whatever the coverage.
+// whether it leads from the ground under it toward ink: the pixels off the
+// ground are that ground blended toward ink, each of their channels no
+// further from the ground than ink's own is, and there is ink.
+//
+// The pixels are read one at a time, not added up along the line from the
+// ground to the ink (sumsLeadTo): where the system antialiases text by
+// subpixels (ClearType, on Windows), red, green and blue blend each by its
+// own coverage, and what the pixels add up to leaves that line by several
+// percent whichever ink painted them — more than a line held to one percent
+// tells from another ink. A pixel's place in the box from the ground to the
+// ink holds whatever the coverage of each channel is.
 func inkToward(img *image.RGBA, r ui.Rect, ink ui.Color) (int, bool) {
-	// The ground is the face's most common color. Sampling a single edge
-	// pixel asks the font to keep the glyph clear of that one spot, which
-	// holds on the machine the test was written on and not on every one.
+	ground := dominantColor(img, r)
+	g, k := [...]int{int(ground.R), int(ground.G), int(ground.B)}, [...]int{int(ink.R), int(ink.G), int(ink.B)}
+	thousandths := 0 // coverage, in thousandths of a pixel, over the three channels
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			p := img.RGBAAt(x, y)
+			for c, q := range [...]int{int(p.R), int(p.G), int(p.B)} {
+				a, d := q-g[c], k[c]-g[c] // the pixel's and the ink's distance from the ground
+				if d == 0 {
+					if absInt(q-g[c]) > inkSlack {
+						return 0, false
+					}
+					continue
+				}
+				slack := inkSlack*1000/absInt(d) + 1
+				cov := a * 1000 / d
+				if cov > 1000+slack || cov < -slack {
+					return 0, false // past the ink, or off the ground the other way
+				}
+				thousandths += max(cov, 0)
+			}
+		}
+	}
+	// Less than a whole pixel is no ink to read.
+	return thousandths / 3000, thousandths >= 3000
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// sumsLeadTo reports whether the pixels of r in img add up along the line
+// from the ground under them to ink: a mark painted in ink covers each pixel
+// partly or wholly, and its pixels add up along that one line whatever the
+// coverage. It is asked of an ink the face must not show — the icon's own —
+// where it answers no unless every channel moved as that ink's would.
+func sumsLeadTo(img *image.RGBA, r ui.Rect, ink ui.Color) bool {
 	ground := dominantColor(img, r)
 	var sum [3]int
 	for y := int(r.Y); y < int(r.Y+r.H); y++ {
@@ -214,14 +263,14 @@ func inkToward(img *image.RGBA, r ui.Rect, ink ui.Color) (int, bool) {
 	d := [...]int{int(ink.R) - int(ground.R), int(ink.G) - int(ground.G), int(ink.B) - int(ground.B)}
 	dot := sum[0]*d[0] + sum[1]*d[1] + sum[2]*d[2]
 	if dot <= 0 {
-		return 0, false
+		return false
 	}
 	// k: thousandths of a pixel wholly covered.
 	k := dot * 1000 / (d[0]*d[0] + d[1]*d[1] + d[2]*d[2])
 	for c := range sum {
 		if drift := sum[c] - k*d[c]/1000; drift > 12+k/800 || -drift > 12+k/800 {
-			return k / 1000, false
+			return false
 		}
 	}
-	return k / 1000, true
+	return true
 }
