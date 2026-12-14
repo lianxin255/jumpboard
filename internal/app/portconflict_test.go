@@ -304,3 +304,31 @@ func TestBindHint(t *testing.T) {
 		}
 	})
 }
+
+// TestBindableSeesAHolderOffTheWildcard: bindable asks whether the engine's
+// listeners could take the port, so it must see a holder the engine's own
+// wildcard bind stands next to — on 127.0.0.1 for TCP, on the IPv4 wildcard
+// for UDP. A single bind on the IPv6 wildcard (what this asked before)
+// succeeds beside both on macOS, and beside the UDP holder on Windows too,
+// and the form would offer a port the engine cannot serve.
+func TestBindableSeesAHolderOffTheWildcard(t *testing.T) {
+	tcpPort := sparePort(t)
+	ln, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(tcpPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	if bindable(model.TCP, tcpPort) {
+		t.Fatalf("127.0.0.1:%d is held, so the port is not bindable for a TCP rule", tcpPort)
+	}
+
+	udpPort := sparePort(t)
+	pc, err := net.ListenPacket("udp4", "0.0.0.0:"+strconv.Itoa(udpPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	if bindable(model.UDP, udpPort) {
+		t.Fatalf("udp4 0.0.0.0:%d is held, so the port is not bindable for a UDP rule", udpPort)
+	}
+}
