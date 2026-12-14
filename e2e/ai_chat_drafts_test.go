@@ -342,7 +342,7 @@ func TestAIChatReviewEditsAndImports(t *testing.T) {
 // chatHTTPSReply proposes an HTTPS rule the form cannot save as-is: the
 // model's draft format has no certificate paths.
 const chatHTTPSReply = "```json\n{\"drafts\":[" +
-	`{"name":"加密站","protocol":"https","listenPort":0,"serverNames":"git.example.com","upstreamHost":"10.0.0.8","upstreamPort":8443,"explanation":"HTTPS"}` +
+	`{"name":"加密站","protocol":"https","listenPort":%d,"serverNames":"git.example.com","upstreamHost":"10.0.0.8","upstreamPort":8443,"explanation":"HTTPS"}` +
 	"]}\n```"
 
 // TestAIChatReviewShowsEveryRefusal: a refusal that comes from a field the
@@ -351,7 +351,7 @@ const chatHTTPSReply = "```json\n{\"drafts\":[" +
 // stays open.
 func TestAIChatReviewShowsEveryRefusal(t *testing.T) {
 	a := testApp(t)
-	srv := fakeOpenAI(t, chatHTTPSReply)
+	srv := fakeOpenAI(t, fmt.Sprintf(chatHTTPSReply, freePort(t)))
 	a.SetAI(srv.URL, "chat-model")
 	tt := openChat(t, a, 1280, 800)
 	fillField(t, tt, "消息", "生成 HTTPS 草稿")

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/lianxin255/jumpboard/internal/ai"
 	"github.com/lianxin255/jumpboard/internal/app/icons"
 	"github.com/lianxin255/jumpboard/internal/model"
+	"github.com/lianxin255/jumpboard/internal/store"
 )
 
 // The AI chat page is the approved "左边·对话优先" design: the scene's
@@ -150,7 +152,9 @@ func (v *View) chatSidebarOverlay(c *ui.Context, t Tokens, view ChatView) {
 // scenes is the rail's own control, and this list follows.
 func (v *View) chatSidebarBody(c *ui.Context, t Tokens, view ChatView, narrow bool) {
 	a := v.App
-	mappings, _, _, _, _, _, _, _ := a.Snapshot()
+	a.mu.Lock()
+	scene, ruleCount := workspaceName(a.workspaces, a.activeWS), len(a.mappings)
+	a.mu.Unlock()
 	ui.Column(c).Fill().Padding(12, 10).Gap(10).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 6).Children(func() {
@@ -187,7 +191,7 @@ func (v *View) chatSidebarBody(c *ui.Context, t Tokens, view ChatView, narrow bo
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(2, 10).Children(func() {
 			ui.Icon(c, icons.Folder).Size(13, 13).TextColor(t.Meta)
 			ui.Column(c).Gap(0).MinWidth(0).Children(func() {
-				ui.Textf(c, "场景「%s」· %d 条规则", a.ActiveWorkspaceName(), len(mappings)).
+				ui.Textf(c, "场景「%s」· %d 条规则", scene, ruleCount).
 					FontSize(CaptionSize).TextColor(t.Muted).Ellipsis("…")
 			})
 		})
@@ -500,7 +504,14 @@ func (v *View) chatRow(c *ui.Context, t Tokens, view ChatView, row chatTurnView)
 	}
 
 	streaming := row.streaming
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
+	column := ui.Column(c).FillWidth().Gap(6)
+	type replyBody struct{ source, text string }
+	cached := ui.Local(column, "reply-body", func() replyBody { return replyBody{} })
+	if cached.source != turn.Content {
+		cached.source, cached.text = turn.Content, ai.WithoutDraftBlocks(turn.Content)
+	}
+	body := cached.text
+	column.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Chat).Size(14, 14).TextColor(t.Accent)
 			ui.Text(c, "JumpBoard 助手").FontSize(CaptionSize).Bold().TextColor(t.FG2)
@@ -508,7 +519,6 @@ func (v *View) chatRow(c *ui.Context, t Tokens, view ChatView, row chatTurnView)
 				ui.Text(c, caption).FontSize(CaptionSize).TextColor(chatStateColor(turn, streaming, t))
 			}
 		})
-		body := ai.WithoutDraftBlocks(turn.Content)
 		switch {
 		case streaming:
 			if body != "" {
@@ -536,7 +546,7 @@ func (v *View) chatRow(c *ui.Context, t Tokens, view ChatView, row chatTurnView)
 		if !streaming {
 			ui.Row(c).Gap(2).Children(func() {
 				if chatAct(c, t, "复制", "复制回复", "只复制可读正文，不包含草稿 JSON").Clicked() {
-					a.CopyText(ai.WithoutDraftBlocks(turn.Content))
+					a.CopyText(body)
 				}
 				if !view.Busy {
 					if chatAct(c, t, "重新生成", "重新生成", "按同一个问题重新生成这条回复").Clicked() {
@@ -825,27 +835,104 @@ func hasDraftConflicts(drafts []AIDraft) bool {
 // checked: a history or imported card is a record, and nothing will write
 // it. The view is the page's own copy, so marking it touches no shared state.
 func (v *View) chatMarkConflicts(view *ChatView) {
-	mark := func(d *AIDraft) {
+	v.markChatConflicts(view, v.App.Store.GetMapping)
+}
+
+type chatMappingFingerprint struct {
+	found     bool
+	updatedAt int64
+}
+
+// markChatConflicts reads each distinct target once. A fingerprint may be
+// reused only while the store's rule epoch stays put: a change to a rule,
+// including one made through the raw handle or by deleting its host, is
+// seen on the next frame, while traffic going into the log is not. The
+// epoch is read on both sides of the loads so a scan overlapping a write is
+// useful to this frame but is not published as current for the next one.
+func (v *View) markChatConflicts(
+	view *ChatView,
+	load func(string) (model.Mapping, error),
+) {
+	var drafts []*AIDraft
+	ids := make(map[string]struct{})
+	add := func(d *AIDraft) {
 		if d.Operation != "update" || d.Original == nil || d.Conflict != "" {
 			return
 		}
-		cur, err := v.App.Store.GetMapping(d.TargetID)
-		switch {
-		case err != nil || cur.ID == "":
-			d.Conflict = "原规则已不存在，请重新生成草稿，避免覆盖你的改动。"
-		case cur.UpdatedAt != d.Original.UpdatedAt:
-			d.Conflict = "原规则已在对话后被修改，请重新生成草稿，避免覆盖你的改动。"
-		}
+		drafts = append(drafts, d)
+		ids[d.TargetID] = struct{}{}
 	}
 	for i := range view.Turns {
 		if card := view.Turns[i].Card; card != nil && card.State == ChatDraftPending {
 			for j := range card.Drafts {
-				mark(&card.Drafts[j])
+				add(&card.Drafts[j])
 			}
 		}
 	}
 	for i := range view.Drafts {
-		mark(&view.Drafts[i])
+		add(&view.Drafts[i])
+	}
+	if len(drafts) == 0 {
+		return
+	}
+
+	before := v.App.Store.RuleEpoch()
+	fingerprints := make(map[string]chatMappingFingerprint, len(ids))
+	v.App.mu.Lock()
+	if v.App.chatMappingValid && v.App.chatMappingStamp == before {
+		for id, fingerprint := range v.App.chatMappingCache {
+			fingerprints[id] = fingerprint
+		}
+	}
+	v.App.mu.Unlock()
+	cacheable := make(map[string]bool, len(ids))
+	for id := range ids {
+		if _, ok := fingerprints[id]; ok {
+			continue
+		}
+		cur, err := load(id)
+		fingerprint := chatMappingFingerprint{updatedAt: cur.UpdatedAt}
+		switch {
+		case err == nil && cur.ID != "":
+			fingerprint.found = true
+			cacheable[id] = true
+		case err == nil || errors.Is(err, store.ErrNotFound):
+			cacheable[id] = true
+		}
+		fingerprints[id] = fingerprint
+	}
+	if v.App.Store.RuleEpoch() == before {
+		v.App.mu.Lock()
+		// The cache holds the targets this frame shows and nothing else:
+		// one that no frame asks about is dropped here, so a long
+		// conversation over many rules cannot grow it without end.
+		next := make(map[string]chatMappingFingerprint, len(ids))
+		if v.App.chatMappingValid && v.App.chatMappingStamp == before {
+			for id := range ids {
+				if fingerprint, ok := v.App.chatMappingCache[id]; ok {
+					next[id] = fingerprint
+				}
+			}
+		}
+		for id, ok := range cacheable {
+			if ok {
+				next[id] = fingerprints[id]
+			}
+		}
+		v.App.chatMappingCache = next
+		v.App.chatMappingStamp = before
+		v.App.chatMappingValid = true
+		v.App.mu.Unlock()
+	}
+
+	for _, d := range drafts {
+		fingerprint := fingerprints[d.TargetID]
+		switch {
+		case !fingerprint.found:
+			d.Conflict = "原规则已不存在，请重新生成草稿，避免覆盖你的改动。"
+		case fingerprint.updatedAt != d.Original.UpdatedAt:
+			d.Conflict = "原规则已在对话后被修改，请重新生成草稿，避免覆盖你的改动。"
+		}
 	}
 }
 

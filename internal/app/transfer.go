@@ -46,16 +46,6 @@ func (a *App) ReadImportFile(path string) ([]byte, error) {
 
 // NginxExport is the current rules as a standard nginx.conf, for someone
 // who wants to run them on a real nginx.
-// NginxExportOrEmpty is NginxExport's shape for a frame that only wants
-// the text: the error is not worth failing a read-only view over.
-func (a *App) NginxExportOrEmpty() string {
-	conf, _, err := a.NginxExport()
-	if err != nil {
-		return ""
-	}
-	return conf
-}
-
 func (a *App) NginxExport() (string, int, error) {
 	conf, n, _, err := a.NginxExportReport()
 	return conf, n, err
@@ -227,6 +217,7 @@ func (a *App) Wipe() error {
 	theme := ThemeChoice(a.Store.Setting(store.SettingTheme, string(ThemeSystem)))
 	whitelistOn := a.Store.WhitelistOn()
 	nginxLogRead := a.Store.SettingBool(store.SettingNginxLogRead, true)
+	ai := aiSettingsOf(a.Store)
 	// The name is read from the store it was just wiped from — the old
 	// mirror is being replaced, not consulted.
 	var hostName string
@@ -242,6 +233,7 @@ func (a *App) Wipe() error {
 	// a wipe runs on a background goroutine, and the frame may be drawing
 	// the theme and the whitelist switch it is replacing.
 	a.theme, a.whitelistOn, a.nginxLogRead, a.hostName = theme, whitelistOn, nginxLogRead, hostName
+	a.ai = ai
 	a.mu.Unlock()
 	if err := a.Reload(); err != nil {
 		return err

@@ -48,10 +48,7 @@ func TestMappingLifecycle(t *testing.T) {
 	}
 
 	// Create.
-	if err := tt.Click("新建映射"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	openMappingForm(t, tt, "新建映射")
 	if !tt.HasText("上游主机") {
 		t.Fatalf("the form did not open: %v", tt.Texts())
 	}
@@ -77,10 +74,7 @@ func TestMappingLifecycle(t *testing.T) {
 	}
 
 	// Edit.
-	if err := tt.Click("编辑"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	openMappingForm(t, tt, "编辑")
 	fillField(t, tt, "名称", "MySQL 改了名字")
 	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
@@ -116,6 +110,34 @@ func TestMappingLifecycle(t *testing.T) {
 		list, _ := a.Store.ListMappings(a.ActiveWorkspace())
 		return len(list) == 0
 	})
+}
+
+// b0bbae6：背景页也有应用按钮，按弹窗打开前后的增量核对表单动作。
+func openMappingForm(t *testing.T, tt *ui.Tester, entry string) {
+	t.Helper()
+	countActions := func() (save, apply int) {
+		for _, label := range tt.Texts() {
+			switch label {
+			case "保存":
+				save++
+			case "应用配置":
+				apply++
+			}
+		}
+		return
+	}
+	saveBefore, applyBefore := countActions()
+	if err := tt.Click(entry); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	save, apply := countActions()
+	if save != saveBefore+1 || apply != applyBefore+1 {
+		t.Errorf("%s表单应各新增一个保存和应用配置按钮，实际增量 %d、%d", entry, save-saveBefore, apply-applyBefore)
+	}
+	if !tt.HasText("「保存」只入库；「应用配置」保存并生效") {
+		t.Error("表单说明缺少保存和应用配置的区别")
+	}
 }
 
 // fillField replaces the content of the field labelled label.
@@ -203,6 +225,18 @@ func waitFor(t *testing.T, tt *ui.Tester, what string, cond func() bool) {
 		tt.Frame()
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// waitIdle waits until the background action a click started has run to its
+// end. The engine reporting "running" only says the apply started it: the
+// apply goes on to write its snapshot, and a scene's table shows its rules
+// before the switch has started their listeners.
+func waitIdle(t *testing.T, tt *ui.Tester, a *app.App, what string) {
+	t.Helper()
+	waitFor(t, tt, what, func() bool {
+		_, _, _, _, _, _, busy, _ := a.Snapshot()
+		return !busy
+	})
 }
 
 // TestValidationBlocksBadInput checks that the form refuses what the

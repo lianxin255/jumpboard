@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -159,14 +160,48 @@ func pixelsNear(img *image.RGBA, r ui.Rect, c ui.Color, tol uint8) int {
 	return n
 }
 
+// dominantColor is the color most pixels of r carry: the ground a mark
+// sits on, independent of where the glyph happens to fall.
+func dominantColor(img *image.RGBA, r ui.Rect) color.RGBA {
+	counts := map[color.RGBA]int{}
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			// Alpha drops to 8 bits so that near-transparent haze, which
+			// differs per pixel, folds into the same bucket as the face.
+			p := img.RGBAAt(x, y)
+			counts[color.RGBA{R: p.R, G: p.G, B: p.B, A: 0xff}]++
+		}
+	}
+	var best color.RGBA
+	for c, n := range counts {
+		if n > counts[best] || (n == counts[best] && lessColor(c, best)) {
+			best = c
+		}
+	}
+	return best
+}
+
+// lessColor orders colors so that a tie between two equally common ones
+// resolves the same way every run.
+func lessColor(a, b color.RGBA) bool {
+	if a.R != b.R {
+		return a.R < b.R
+	}
+	if a.G != b.G {
+		return a.G < b.G
+	}
+	return a.B < b.B
+}
+
 // inkToward reports how much ink r in img carries, in whole pixels, and
 // whether it leads from the ground under it toward ink: a mark painted in
 // ink covers each pixel partly or wholly, and its pixels add up along that
 // one line whatever the coverage.
 func inkToward(img *image.RGBA, r ui.Rect, ink ui.Color) (int, bool) {
-	// The middle of the top edge is ground whatever the coverage: the mark
-	// sits clear of it, and the corners of a rounded button are not face.
-	ground := img.RGBAAt(int(r.X+r.W/2), int(r.Y))
+	// The ground is the face's most common color. Sampling a single edge
+	// pixel asks the font to keep the glyph clear of that one spot, which
+	// holds on the machine the test was written on and not on every one.
+	ground := dominantColor(img, r)
 	var sum [3]int
 	for y := int(r.Y); y < int(r.Y+r.H); y++ {
 		for x := int(r.X); x < int(r.X+r.W); x++ {

@@ -3,31 +3,28 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/lianxin255/jumpboard/internal/model"
-	"github.com/lianxin255/jumpboard/internal/paths"
 	"github.com/lianxin255/jumpboard/internal/services"
 	"github.com/lianxin255/jumpboard/internal/store"
 )
 
-// workspaceApp builds an app on a throwaway data directory, like the
-// other appt tests.
 func workspaceApp(t *testing.T) *App {
 	t.Helper()
-	t.Setenv("JUMPBOARD_DATA_ROOT", t.TempDir())
-	t.Setenv("JUMPBOARD_NO_KEYCHAIN", "1")
-	p, err := paths.Resolve()
+	return newTestApp(t)
+}
+
+func createHomeWorkspace(t *testing.T, a *App) model.Workspace {
+	t.Helper()
+	w, err := a.Store.CreateWorkspace("家里")
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := New(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
-	return a
+	return w
 }
 
 // wsMapping is one rule for a workspace, with a free listen port.
@@ -52,10 +49,7 @@ func addRule(t *testing.T, a *App, ws string, m model.Mapping) {
 // them is the one the scene shows.
 func TestWorkspaceSwitchMovesTheRules(t *testing.T) {
 	a := workspaceApp(t)
-	home, err := a.Store.CreateWorkspace("家里")
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := createHomeWorkspace(t, a)
 	addRule(t, a, store.DefaultWorkspaceID, wsMapping("office", 9201, "10.0.0.1", 3306))
 	addRule(t, a, home.ID, wsMapping("home", 9202, "10.0.0.2", 3306))
 	if err := a.Reload(); err != nil {
@@ -93,10 +87,7 @@ func TestWorkspaceSwitchMovesTheRules(t *testing.T) {
 // the window never lies about what is listening.
 func TestWorkspaceSwitchRollsBackOnFailedApply(t *testing.T) {
 	a := workspaceApp(t)
-	home, err := a.Store.CreateWorkspace("家里")
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := createHomeWorkspace(t, a)
 	addRule(t, a, store.DefaultWorkspaceID, wsMapping("office", 9203, "10.0.0.1", 3306))
 	// The target scene's rule needs a certificate that cannot be read. The
 	// engine refuses the whole set rather than dropping the rule, which is
@@ -134,10 +125,7 @@ func TestWorkspaceSwitchRollsBackOnFailedApply(t *testing.T) {
 // the switch is the apply.
 func TestWorkspaceSwitchAppliesTheTargetScene(t *testing.T) {
 	a := workspaceApp(t)
-	home, err := a.Store.CreateWorkspace("家里")
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := createHomeWorkspace(t, a)
 	addRule(t, a, store.DefaultWorkspaceID, wsMapping("office", 9204, "10.0.0.1", 3306))
 	addRule(t, a, home.ID, wsMapping("home", 9205, "10.0.0.2", 3306))
 	if err := a.Reload(); err != nil {
@@ -185,10 +173,7 @@ func TestWorkspaceCRUDGuards(t *testing.T) {
 	if _, err := a.Store.CreateWorkspace("   "); err == nil {
 		t.Error("a blank name should be refused")
 	}
-	home, err := a.Store.CreateWorkspace("家里")
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := createHomeWorkspace(t, a)
 	// The active scene — 默认, where the app started — is refused.
 	if err := a.DeleteWorkspaceAction(store.DefaultWorkspaceID); !errors.Is(err, store.ErrWorkspaceInUse) {
 		t.Errorf("deleting the active scene: %v", err)
@@ -224,44 +209,57 @@ func TestWorkspaceCRUDGuards(t *testing.T) {
 // a backup lands in a scene of its own, and the running rules are
 // untouched.
 func TestImportAsNewWorkspaceLeavesTheActiveScene(t *testing.T) {
-	a := workspaceApp(t)
-	addRule(t, a, store.DefaultWorkspaceID, wsMapping("office", 9206, "10.0.0.1", 3306))
-	backup, err := json.Marshal(services.Payload{
-		Version:    2,
-		ExportedAt: 1,
-		Mappings: []model.Mapping{{
-			Name: "imported", Protocol: model.TCP, Enabled: true, ListenPort: 9207,
-			UpstreamHost: "10.0.0.9", UpstreamPort: 3306,
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
+	rules := []model.Mapping{
+		wsMapping("数据库", 9208, "10.0.0.9", 3306),
+		wsMapping("缓存", 9207, "10.0.0.8", 6379),
 	}
-	name, err := a.ImportAsNewWorkspace(backup, "同事的备份")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if name != "同事的备份" {
-		t.Errorf("name = %q", name)
-	}
-	// The active scene is untouched.
-	list, err := a.Store.ListMappings(a.ActiveWorkspace())
-	if err != nil || len(list) != 1 || list[0].Name != "office" {
-		t.Fatalf("the active scene should be untouched: %+v %v", list, err)
-	}
-	// A scene with the imported rules exists.
-	wl, err := a.Store.ListWorkspaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, w := range wl {
-		if w.Name == "同事的备份" {
-			found = true
-			break
+	rules[1].Enabled = false
+	for _, version := range []int{1, 2} {
+		for count := 0; count <= len(rules); count++ {
+			t.Run(fmt.Sprintf("v%d/count%d", version, count), func(t *testing.T) {
+				a := workspaceApp(t)
+				active := a.ActiveWorkspace()
+				addRule(t, a, active, wsMapping("office", 9206, "10.0.0.1", 3306))
+				before, err := a.Store.ListMappings(active)
+				if err != nil {
+					t.Fatal(err)
+				}
+				backup, err := json.Marshal(services.Payload{Version: version, Mappings: rules[:count]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				name, err := a.ImportAsNewWorkspace(backup, "同事的备份")
+				if err != nil || name != "同事的备份" {
+					t.Fatalf("import: name=%q err=%v", name, err)
+				}
+				after, err := a.Store.ListMappings(active)
+				if err != nil || !slices.Equal(before, after) || a.ActiveWorkspace() != active || a.Store.ActiveWorkspace() != active {
+					t.Fatalf("active scene changed: before=%+v after=%+v err=%v", before, after, err)
+				}
+				scenes, err := a.Store.ListWorkspaces()
+				if err != nil || len(scenes) != 2 {
+					t.Fatalf("scenes=%+v err=%v", scenes, err)
+				}
+				for _, scene := range scenes {
+					if scene.ID == active {
+						continue
+					}
+					if scene.Name != name {
+						t.Fatalf("imported scene name=%q", scene.Name)
+					}
+					got, err := a.Store.ListMappings(scene.ID)
+					if err != nil || len(got) != count {
+						t.Fatalf("imported rules=%d want=%d err=%v", len(got), count, err)
+					}
+					for i, m := range got {
+						want := rules[i]
+						if m.Name != want.Name || m.Protocol != want.Protocol || m.ListenPort != want.ListenPort ||
+							m.Enabled != want.Enabled || m.UpstreamHost != want.UpstreamHost || m.UpstreamPort != want.UpstreamPort {
+							t.Errorf("rule[%d]=%+v want=%+v", i, m, want)
+						}
+					}
+				}
+			})
 		}
-	}
-	if !found {
-		t.Fatal("the imported scene should exist")
 	}
 }

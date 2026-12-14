@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/lianxin255/jumpboard/internal/engine"
 	"github.com/lianxin255/jumpboard/internal/model"
@@ -46,13 +47,12 @@ func (a *App) spec() (engine.Spec, error) {
 		return engine.Spec{}, err
 	}
 	// 只改交给引擎的副本：留空的 Web 规则带着默认端口进 spec，库里仍是 0。
-	runnable := make([]model.Mapping, 0, len(mappings))
-	for _, m := range mappings {
-		m.ListenPort = EffectiveListenPort(m)
-		if m.ListenPort == 0 {
-			continue
-		}
-		runnable = append(runnable, m)
+	for i := range mappings {
+		mappings[i].ListenPort = EffectiveListenPort(mappings[i])
+	}
+	runnable := slices.DeleteFunc(mappings, func(m model.Mapping) bool { return m.ListenPort == 0 })
+	if len(runnable) == 0 {
+		runnable = []model.Mapping{}
 	}
 	return engine.Spec{
 		Mappings:     runnable,

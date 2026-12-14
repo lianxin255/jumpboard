@@ -13,69 +13,17 @@ import (
 // row grabbed outside the choice still travels alone.
 func TestMultiSelectDragReorders(t *testing.T) {
 	a := testApp(t)
-	mk := func(name string) {
-		m := streamRule(t, name)
-		if _, err := a.Store.CreateMapping(a.ActiveWorkspace(), m); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// Three rules carry 筛, so the search box can narrow the table to
 	// exactly them and leave the other two out of what a drag can see.
-	mk("筛甲")
-	mk("乙")
-	mk("筛丙")
-	mk("丁")
-	mk("筛戊")
+	first := createReorderRule(t, a, "筛甲")
+	second := createReorderRule(t, a, "乙")
+	third := createReorderRule(t, a, "筛丙")
+	fourth := createReorderRule(t, a, "丁")
+	fifth := createReorderRule(t, a, "筛戊")
 	if err := a.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	nameByID := func() []string {
-		ids, err := a.Store.MappingIDs(a.ActiveWorkspace())
-		if err != nil {
-			t.Fatal(err)
-		}
-		names := make([]string, 0, len(ids))
-		for _, id := range ids {
-			m, err := a.Store.GetMapping(id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			names = append(names, m.Name)
-		}
-		return names
-	}
-
 	tt := tester(t, a, 1200, 760)
-	after := func(want ...string) bool {
-		texts := tt.Texts()
-		at := -1
-		for _, w := range want {
-			found := false
-			for i := at + 1; i < len(texts); i++ {
-				if texts[i] == w {
-					at = i
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		}
-		return true
-	}
-	inOrder := func(want ...string) bool {
-		got := nameByID()
-		if len(got) != len(want) {
-			return false
-		}
-		for i, w := range want {
-			if got[i] != w {
-				return false
-			}
-		}
-		return true
-	}
 
 	// A row is chosen on its band in the 协议 column, where nothing in
 	// the row answers a click of its own: not the name, which opens the
@@ -109,7 +57,7 @@ func TestMultiSelectDragReorders(t *testing.T) {
 	under, _ := tt.Find("丁")
 	dragRow(t, tt, from.X+from.W/2, from.Y+from.H/2, under.X+under.W/2, under.Y+under.H*0.6)
 	waitFor(t, tt, "the block to land", func() bool {
-		return after("丁", "筛甲", "乙", "筛丙", "筛戊") && inOrder("丁", "筛甲", "乙", "筛丙", "筛戊")
+		return showsRowsInOrder(tt, "丁", "筛甲", "乙", "筛丙", "筛戊") && storedOrderIs(t, a, fourth, first, second, third, fifth)
 	})
 
 	// The search narrows the table to the 筛 rows, so 乙 and 丁 leave the
@@ -122,7 +70,7 @@ func TestMultiSelectDragReorders(t *testing.T) {
 	last, _ := tt.Find("筛戊")
 	dragRow(t, tt, from.X+from.W/2, from.Y+from.H/2, last.X+last.W/2, last.Y+last.H*0.9)
 	waitFor(t, tt, "the choice to reach the end of the narrowed table", func() bool {
-		return after("筛戊", "筛甲", "筛丙") && inOrder("丁", "筛戊", "乙", "筛甲", "筛丙")
+		return showsRowsInOrder(tt, "筛戊", "筛甲", "筛丙") && storedOrderIs(t, a, fourth, fifth, second, first, third)
 	})
 
 	// Back on the whole list, the choice is still held — and a row
@@ -135,7 +83,7 @@ func TestMultiSelectDragReorders(t *testing.T) {
 	last, _ = tt.Find("筛丙")
 	dragRow(t, tt, from.X+from.W/2, from.Y+from.H/2, last.X+last.W/2, last.Y+last.H*0.9)
 	waitFor(t, tt, "the unchosen row to reach the end", func() bool {
-		return inOrder("丁", "筛戊", "筛甲", "筛丙", "乙")
+		return storedOrderIs(t, a, fourth, fifth, first, third, second)
 	})
 	if a.Dirty() {
 		t.Error("a drag must not mark the configuration dirty")

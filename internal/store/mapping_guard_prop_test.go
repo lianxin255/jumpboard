@@ -25,6 +25,11 @@ func TestPropGuardAcceptsARowWhoseOptionalColumnsAreNull(t *testing.T) {
 		cut := rapid.IntRange(0, len(nulls)).Draw(t, "how many")
 		nulls = nulls[:cut]
 
+		// 列表读取会复用扫描变量；前一条规则的值不能带入旧数据的 NULL 列。
+		if _, err := s.CreateMapping(DefaultWorkspaceID, drawRule(t, 0)); err != nil {
+			t.Fatal(err)
+		}
+
 		created, err := s.CreateMapping(DefaultWorkspaceID, model.Mapping{
 			Name:         rapid.StringN(1, 12, 24).Draw(t, "name"),
 			Group:        rapid.StringN(0, 12, 24).Draw(t, "group"),
@@ -54,6 +59,10 @@ func TestPropGuardAcceptsARowWhoseOptionalColumnsAreNull(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading the rule back: %v", err)
 		}
+		list, err := s.ListMappings(DefaultWorkspaceID)
+		if err != nil || len(list) != 2 || list[1] != original {
+			t.Fatalf("list and single reads disagree for NULL columns %v: list=%+v original=%+v err=%v", nulls, list, original, err)
+		}
 		proposed := original
 		proposed.Name = original.Name + "-edited"
 		if err := s.UpdateMappingIfUnchanged(proposed, original); err != nil {
@@ -74,27 +83,7 @@ func TestPropGuardAcceptsARowWhoseOptionalColumnsAreNull(t *testing.T) {
 func TestPropGuardAcceptsAnEditThatOnlyTouchesOtherFields(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		s := openProp(t)
-		created, err := s.CreateMapping(DefaultWorkspaceID, model.Mapping{
-			Name:                    "rule",
-			Group:                   "group",
-			Protocol:                model.HTTP,
-			ListenPort:              9101,
-			ServerNames:             "a.example.com",
-			ListenPath:              "/api",
-			UpstreamHost:            "10.0.0.1",
-			UpstreamPort:            8080,
-			TLSCertPath:             "/c.pem",
-			TLSKeyPath:              "/k.pem",
-			RedirectHTTP:            true,
-			ExtraDirectives:         "client_max_body_size 10m;",
-			ProxyMode:               model.ProxyCustom,
-			ProxyHeaders:            "proxy_set_header X-A 1;",
-			ProxyPassURL:            "http://10.0.0.2:8080",
-			HealthCheckEnabled:      true,
-			HealthCheckIntervalSec:  30,
-			HealthCheckTargetPath:   "/health",
-			HealthCheckExpectedCode: 204,
-		})
+		created, err := s.CreateMapping(DefaultWorkspaceID, drawRule(t, 1))
 		if err != nil {
 			t.Fatalf("creating the rule: %v", err)
 		}
@@ -105,6 +94,12 @@ func TestPropGuardAcceptsAnEditThatOnlyTouchesOtherFields(t *testing.T) {
 		proposed := original
 		proposed.Name = rapid.StringN(1, 16, 32).Draw(t, "new name")
 		proposed.Enabled = !original.Enabled
+		// 从读取到保存期间，健康检查可能已写入较新的探测结果。
+		checkedAt := rapid.Int64Range(1, 2_000_000_000_000).Draw(t, "checked at")
+		health := rapid.SampledFrom([]model.HealthStatus{model.HealthHealthy, model.HealthUnhealthy}).Draw(t, "probe result")
+		if err := s.SetMappingHealth(created.ID, health, checkedAt); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.UpdateMappingIfUnchanged(proposed, original); err != nil {
 			t.Fatalf("the guard refused an edit to name and enabled: %v", err)
 		}
@@ -112,12 +107,11 @@ func TestPropGuardAcceptsAnEditThatOnlyTouchesOtherFields(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading the rule after the edit: %v", err)
 		}
-		if after.Name != proposed.Name || after.Enabled != proposed.Enabled {
-			t.Fatalf("the edit did not land: %+v", after)
-		}
-		if after.ServerNames != original.ServerNames || after.ProxyPassURL != original.ProxyPassURL ||
-			after.HealthCheckTargetPath != original.HealthCheckTargetPath {
-			t.Fatalf("an untouched field changed: %+v", after)
+		want := proposed
+		want.HealthStatus, want.LastCheckedAt = health, checkedAt
+		want.UpdatedAt = after.UpdatedAt // 保存时由数据库访问层写入。
+		if after != want {
+			t.Fatalf("guarded edit: got %+v, want %+v", after, want)
 		}
 	})
 }

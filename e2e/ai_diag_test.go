@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lianxin255/jumpboard/internal/app"
 	"github.com/lianxin255/jumpboard/internal/model"
 )
 
@@ -16,7 +17,7 @@ import (
 // test, so a rule on that port cannot be bound.
 func holdPort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", ":"+strconv.Itoa(freePort(t)))
+	l, err := net.Listen("tcp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,17 +25,19 @@ func holdPort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// TestAIDiagnoseAdviceCard walks the whole path: a port that cannot be
-// bound fails the apply, the diagnose button appears, the advice card
-// shows, its command copies — and nothing about the configuration moved.
-func TestAIDiagnoseAdviceCard(t *testing.T) {
-	a := testApp(t)
+func seedFailedDiagnosis(t *testing.T, a *app.App, name string) model.Mapping {
+	t.Helper()
 	port := holdPort(t)
-	if _, err := a.Store.CreateMapping(a.ActiveWorkspace(), model.Mapping{
-		Name: "诊断演示", Protocol: model.TCP, Enabled: true, ListenPort: port,
+	saved, err := a.Store.CreateMapping(a.ActiveWorkspace(), model.Mapping{
+		Name: name, Protocol: model.TCP, Enabled: true, ListenPort: port,
 		UpstreamHost: "10.0.0.1", UpstreamPort: 3306,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if saved.Name != name || saved.ListenPort != port || !saved.Enabled ||
+		saved.UpstreamHost != "10.0.0.1" || saved.UpstreamPort != 3306 || saved.Protocol != model.TCP {
+		t.Fatalf("unexpected diagnosis fixture: %+v", saved)
 	}
 	if err := a.Reload(); err != nil {
 		t.Fatal(err)
@@ -42,9 +45,18 @@ func TestAIDiagnoseAdviceCard(t *testing.T) {
 	if err := a.Apply(); err == nil {
 		t.Fatal("applying onto a taken port should fail")
 	}
+	return saved
+}
+
+// TestAIDiagnoseAdviceCard walks the whole path: a port that cannot be
+// bound fails the apply, the diagnose button appears, the advice card
+// shows, its command copies — and nothing about the configuration moved.
+func TestAIDiagnoseAdviceCard(t *testing.T) {
+	a := testApp(t)
+	saved := seedFailedDiagnosis(t, a, "诊断演示")
 
 	stepTitle := "查出占用端口的进程"
-	command := "lsof -i :" + strconv.Itoa(port)
+	command := "lsof -i :" + strconv.Itoa(saved.ListenPort)
 	advice := `{"summary":"监听端口被占用","causes":["已有进程监听该端口"],` +
 		`"steps":[{"title":"` + stepTitle + `","detail":"看是哪个进程占着端口",` +
 		`"command":"` + command + `","risk":"结束进程前先确认它是什么"}]}`
@@ -82,10 +94,8 @@ func TestAIDiagnoseAdviceCard(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("the diagnosis must not touch the rules: %v %v", list, err)
 	}
-	got := list[0]
-	if got.Name != "诊断演示" || got.ListenPort != port || !got.Enabled ||
-		got.UpstreamHost != "10.0.0.1" || got.UpstreamPort != 3306 {
-		t.Errorf("the mapping changed under the diagnosis: %+v", got)
+	if list[0] != saved {
+		t.Errorf("diagnosis changed the mapping: got %+v, want %+v", list[0], saved)
 	}
 }
 
@@ -93,19 +103,7 @@ func TestAIDiagnoseAdviceCard(t *testing.T) {
 // hidden until AI is configured, while the failure itself still shows.
 func TestAIDiagnoseHiddenWithoutAI(t *testing.T) {
 	a := testApp(t)
-	port := holdPort(t)
-	if _, err := a.Store.CreateMapping(a.ActiveWorkspace(), model.Mapping{
-		Name: "未配置演示", Protocol: model.TCP, Enabled: true, ListenPort: port,
-		UpstreamHost: "10.0.0.1", UpstreamPort: 3306,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Reload(); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Apply(); err == nil {
-		t.Fatal("applying onto a taken port should fail")
-	}
+	seedFailedDiagnosis(t, a, "未配置演示")
 
 	tt := tester(t, a, 1200, 760)
 	waitFor(t, tt, "the failure bar", func() bool { return tt.HasText("无法监听") })
@@ -122,19 +120,7 @@ func TestAIDiagnoseHiddenWithoutAI(t *testing.T) {
 // afterwards.
 func TestAIDiagnoseServerError(t *testing.T) {
 	a := testApp(t)
-	port := holdPort(t)
-	if _, err := a.Store.CreateMapping(a.ActiveWorkspace(), model.Mapping{
-		Name: "错误演示", Protocol: model.TCP, Enabled: true, ListenPort: port,
-		UpstreamHost: "10.0.0.1", UpstreamPort: 3306,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Reload(); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Apply(); err == nil {
-		t.Fatal("applying onto a taken port should fail")
-	}
+	seedFailedDiagnosis(t, a, "错误演示")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]any{

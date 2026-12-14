@@ -1,9 +1,7 @@
 package e2e
 
 import (
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -69,26 +67,7 @@ func TestTerminalTabsOpenAndClose(t *testing.T) {
 	if got := v.ActiveTabForTest(); got == nil || got.IDForTest() != first.IDForTest() {
 		t.Fatalf("the shell tab should survive the closing, got %+v", got)
 	}
-	if strings.Contains(v.ShellTextForTest(), "jb-tab-ok") {
-		return
-	}
-	// The surviving tab still drives its shell: type through it once.
-	if r, ok := tt.Find("Terminal"); ok {
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
-	}
-	tt.Type("echo jb-tab-ok")
-	tt.Key(0, ui.KeyEnter)
-	// The shell has to be started and round-trip a line, which on Windows
-	// means a ConPTY spawn; see waitTimeout.
-	deadline := time.Now().Add(waitTimeout)
-	for time.Now().Before(deadline) {
-		tt.Frame()
-		if strings.Contains(v.ShellTextForTest(), "jb-tab-ok") {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("the surviving shell should still answer: %q", v.ShellTextForTest())
+	checkShellOutput(t, tt, v, "jb-tab-ok")
 }
 
 // TestTerminalSerialPane shows the serial tab's honest answer: either the

@@ -359,7 +359,13 @@ func TestWindowHeaderReplacesPageTitles(t *testing.T) {
 // count, and management remains a separate action.
 func TestMappingSceneSelect(t *testing.T) {
 	a := testApp(t)
-	if _, err := a.Store.CreateWorkspace("家里"); err != nil {
+	home, err := a.Store.CreateWorkspace("家里")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 停用的规则也计入所属场景，默认场景仍为空。
+	rule := model.Mapping{Name: "本地服务", Protocol: model.TCP, ListenPort: 9000, UpstreamHost: "localhost", UpstreamPort: 9001}
+	if _, err := a.Store.CreateMapping(home.ID, rule); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Reload(); err != nil {
@@ -381,7 +387,7 @@ func TestMappingSceneSelect(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, text := range []string{"场景 默认", "场景 家里", "切换整套映射，当前改动会保留"} {
+	for _, text := range []string{"场景 默认", "场景 家里", "0 条规则", "1 条规则", "切换整套映射，当前改动会保留"} {
 		if !tt.HasText(text) {
 			t.Errorf("the open scene menu should show %q: %v", text, tt.Texts())
 		}

@@ -100,8 +100,42 @@ func (a *App) refreshRules() bool {
 	defer a.mu.Unlock()
 	changed := a.engine != status || ruleSnapshotChanged(a.ruleStatus, rules)
 	a.engine = status
-	a.ruleStatus = rules
+	a.setRules(rules)
 	return changed
+}
+
+// setRules publishes an engine snapshot, with the mutex held. The index
+// answers a mapping id with its first row, as the scan it replaced did,
+// and outlives a refresh whose rows keep their ids — every refresh short
+// of a re-apply — so that traffic moving the counters allocates nothing.
+func (a *App) setRules(rules []engine.RuleStatus) {
+	index := a.ruleIndex
+	if index == nil || !sameRuleIDs(a.ruleStatus, rules) {
+		index = nil
+		if len(rules) > 0 {
+			index = make(map[string]int, len(rules))
+			for i := range rules {
+				if _, dup := index[rules[i].MappingID]; !dup {
+					index[rules[i].MappingID] = i
+				}
+			}
+		}
+	}
+	a.ruleStatus, a.ruleIndex = rules, index
+}
+
+// sameRuleIDs reports whether two snapshots name the same mapping in
+// every position.
+func sameRuleIDs(prev, next []engine.RuleStatus) bool {
+	if len(prev) != len(next) {
+		return false
+	}
+	for i := range next {
+		if prev[i].MappingID != next[i].MappingID {
+			return false
+		}
+	}
+	return true
 }
 
 // ruleSnapshotChanged compares what the table shows of two snapshots.

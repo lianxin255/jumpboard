@@ -42,14 +42,33 @@ func propFreeUDPPort(t *rapid.T) int {
 	return port
 }
 
+// propFreePortBothFamilies returns a port a rule of either family can
+// listen on right now, on every address testport asks. The property
+// flips a rule between UDP and TCP, HTTP or HTTPS on one port, and the
+// UDP picker asks UDP alone: a program listening on 127.0.0.1 and on
+// nothing wider leaves the port free for UDP and taken for TCP, so the
+// flip would be refused for a reason that outlasts the iteration. Such
+// listeners sit inside the tests' range on this machine (the Artideck
+// daemon holds two), and took this property down in about one run of
+// seventy.
+func propFreePortBothFamilies(t *rapid.T) int {
+	for range 5 {
+		port, err := testUDPPort()
+		if err != nil {
+			t.Fatalf("no free test port: %v", err)
+		}
+		if free, _ := bindsFree(port, benchListen("tcp"), benchListen("tcp4")); free {
+			return port
+		}
+	}
+	return 0
+}
+
 // propStartOn starts a single rule of proto and returns the port it settled
 // on, or 0 when five probed ports were all taken before the bind.
 func propStartOn(t *rapid.T, e *Local, proto model.Protocol, up int, certPath, keyPath string) int {
 	for attempt := 0; attempt < 5; attempt++ {
-		p := propFreeTCPPort(t)
-		if proto == model.UDP {
-			p = propFreeUDPPort(t)
-		}
+		p := propFreePortBothFamilies(t)
 		m := propProtoRule("a", proto, p, up, certPath, keyPath)
 		if _, err := e.Apply(Spec{Mappings: []model.Mapping{m}}); err == nil {
 			return p
@@ -88,6 +107,10 @@ func engineHolds(e *Local, addr string, proto model.Protocol) bool {
 func TestPropCheckPassesOnlyWhatApplyCanBind(t *testing.T) {
 	certPath, keyPath := testCert(t)
 	all := []model.Protocol{model.TCP, model.UDP, model.HTTP, model.HTTPS}
+	// Check's refusals that a program outside the engine can explain. Two a
+	// run is already far past what a machine does to a port that was free
+	// a moment ago.
+	forgiven := 0
 
 	rapid.Check(t, func(t *rapid.T) {
 		from := rapid.SampledFrom(all).Draw(t, "from")
@@ -105,10 +128,26 @@ func TestPropCheckPassesOnlyWhatApplyCanBind(t *testing.T) {
 		next := propProtoRule("a", to, p, up, certPath, keyPath)
 		spec := Spec{Mappings: []model.Mapping{next}}
 
+		// Whether the engine itself holds the port for the next rule's
+		// family, read before the check runs.
+		held := engineHolds(e, listenAddr(p), to)
 		cerr := e.Check(spec)
 		_, aerr := e.Apply(spec)
 
 		if aerr == nil && cerr != nil {
+			var probe *ErrBind
+			if !held && errors.As(cerr, &probe) {
+				// The port was free for the next rule's family when it was
+				// picked, the engine does not hold it, and the apply bound
+				// it: someone else had it for that instant alone. A refusal
+				// while the engine held the address is the preflight not
+				// knowing its own listener, which is what this asks.
+				forgiven++
+				if forgiven <= 2 {
+					return
+				}
+				t.Fatalf("%s on port %d: Check refused a spec that applied fine, %d times in this run: %v", to, p, forgiven, cerr)
+			}
 			t.Fatalf("%s on port %d: Check refused a spec that applied fine: %v", to, p, cerr)
 		}
 		if aerr == nil {
@@ -128,7 +167,11 @@ func TestPropCheckPassesOnlyWhatApplyCanBind(t *testing.T) {
 		}
 		// The engine itself still owns the address it failed to bind, so the
 		// failure is its own doing; if it does not, someone else took the port
-		// between the probe and the bind and the environment is at fault.
+		// between the probe and the bind and the environment is at fault. This
+		// excuse is not bounded yet, and is known to cover one failure of the
+		// engine's own making: a web port switched at once, HTTPS to HTTP,
+		// is refused because its old listener closes only once its Serve
+		// goroutine runs. Bounding it here waits on that fix.
 		if !engineHolds(e, listenAddr(p), to) {
 			return
 		}

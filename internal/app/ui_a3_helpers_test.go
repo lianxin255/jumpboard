@@ -57,7 +57,7 @@ func a3SetEnv(t *rapid.T, key, value string) {
 }
 
 // a3TesterFor 用给定的 View 建测试器：定好主题、明暗，画一帧再交给调用者。
-func a3TesterFor(t *rapid.T, a *App, v *View, width, height int, theme ThemeChoice) *ui.Tester {
+func a3TesterFor(t rapid.TB, a *App, v *View, width, height int, theme ThemeChoice) *ui.Tester {
 	t.Helper()
 	a.SetTheme(theme)
 	tt := ui.NewTester(v.Draw, width, height)
@@ -67,7 +67,7 @@ func a3TesterFor(t *rapid.T, a *App, v *View, width, height int, theme ThemeChoi
 }
 
 // a3Click 点一个文字目标，随后画一帧；点不到时把目标名和原因一起报出来。
-func a3Click(t *rapid.T, tt *ui.Tester, label string) {
+func a3Click(t rapid.TB, tt *ui.Tester, label string) {
 	t.Helper()
 	if err := tt.Click(label); err != nil {
 		t.Fatalf("点「%s」：%v", label, err)
@@ -77,7 +77,7 @@ func a3Click(t *rapid.T, tt *ui.Tester, label string) {
 
 // a3Wait 等一个后台动作：有上限地轮询状态，等到了画一帧再返回，让屏上跟上；
 // 超过时限就失败。时限只是防挂死的护栏，断言不依赖真实时间。
-func a3Wait(t *rapid.T, tt *ui.Tester, what string, cond func() bool) {
+func a3Wait(t rapid.TB, tt *ui.Tester, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for !cond() {
@@ -107,7 +107,7 @@ func a3Reveal(t *rapid.T, tt *ui.Tester, label string, width, height int) {
 // a3NamesInTable 返回映射表格里出现过的规则名：窗口矮、映射多时表格要滚动。
 // 先滚回顶部，再向下滚着收集，每步都让虚拟时钟走一会儿把滚动动画走完；
 // 画面不再变化就停，最多 len(names)+2 步。
-func a3NamesInTable(t *rapid.T, tt *ui.Tester, names []string, width, height int) map[string]bool {
+func a3NamesInTable(t rapid.TB, tt *ui.Tester, names []string, width, height int) map[string]bool {
 	t.Helper()
 	seen := map[string]bool{}
 	// inView 是「此刻表格里露出哪些行」的指纹，滚到底或到顶后它不再变。

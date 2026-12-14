@@ -20,14 +20,33 @@ import (
 // goes into the database or an export.
 const aiSecretKey = "ai-api-key"
 
+// aiSettings is what the store holds for the AI endpoint and its models.
+type aiSettings struct {
+	baseURL, model, diagModel, chatTurns string
+}
+
+// aiSettingsOf reads the AI settings a store holds.
+func aiSettingsOf(st *store.Store) aiSettings {
+	return aiSettings{
+		baseURL:   st.Setting(store.SettingAIBaseURL, ""),
+		model:     st.Setting(store.SettingAIModel, ""),
+		diagModel: strings.TrimSpace(st.Setting(store.SettingAIDiagModel, "")),
+		chatTurns: st.Setting(store.SettingAIChatTurns, "12"),
+	}
+}
+
 // AIBaseURL returns the configured endpoint.
 func (a *App) AIBaseURL() string {
-	return a.Store.Setting(store.SettingAIBaseURL, "")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ai.baseURL
 }
 
 // AIModel returns the configured model name.
 func (a *App) AIModel() string {
-	return a.Store.Setting(store.SettingAIModel, "")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ai.model
 }
 
 // SetAI stores the endpoint and model. The key is separate, see SetAIKey.
@@ -47,9 +66,15 @@ func (a *App) SetAI(baseURL, model string) error {
 	if err := a.Store.SetSetting(store.SettingAIBaseURL, baseURL); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.ai.baseURL = baseURL
+	a.mu.Unlock()
 	if err := a.Store.SetSetting(store.SettingAIModel, model); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.ai.model = model
+	a.mu.Unlock()
 	a.notify()
 	return nil
 }
@@ -74,7 +99,9 @@ func validAIEndpoint(raw string) error {
 // AIDiagModel returns the model the failure diagnosis and the
 // interpretations use, "" when they use the main one.
 func (a *App) AIDiagModel() string {
-	return strings.TrimSpace(a.Store.Setting(store.SettingAIDiagModel, ""))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ai.diagModel
 }
 
 // SetAIDiagModel stores the diagnosis model. Empty means the main model,
@@ -83,6 +110,9 @@ func (a *App) SetAIDiagModel(m string) error {
 	if err := a.Store.SetSetting(store.SettingAIDiagModel, strings.TrimSpace(m)); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.ai.diagModel = strings.TrimSpace(m)
+	a.mu.Unlock()
 	a.notify()
 	return nil
 }
@@ -90,7 +120,14 @@ func (a *App) SetAIDiagModel(m string) error {
 // AIChatTurns returns how many turns the request may carry. Local history
 // stays at 50 regardless of this setting: "all" sends that whole window.
 func (a *App) AIChatTurns() int {
-	switch a.Store.Setting(store.SettingAIChatTurns, "12") {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.aiChatTurnsLocked()
+}
+
+// aiChatTurnsLocked decodes the mirrored turn cap. The caller holds a.mu.
+func (a *App) aiChatTurnsLocked() int {
+	switch a.ai.chatTurns {
 	case "4":
 		return 4
 	case "8":
@@ -114,6 +151,9 @@ func (a *App) SetAIChatTurns(turns string) error {
 	if err := a.Store.SetSetting(store.SettingAIChatTurns, turns); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.ai.chatTurns = turns
+	a.mu.Unlock()
 	a.notify()
 	return nil
 }
@@ -122,7 +162,9 @@ func (a *App) SetAIChatTurns(turns string) error {
 // endpoint and a model the feature stays hidden rather than offering a
 // button that fails.
 func (a *App) AIReady() bool {
-	return a.AIBaseURL() != "" && a.AIModel() != ""
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ai.baseURL != "" && a.ai.model != ""
 }
 
 // HasAIKey reports whether a key is stored.
@@ -265,6 +307,10 @@ func sameEndpoint(a, b string) bool {
 	return a != "" && a == b
 }
 
+// storedAIKey reads the saved API key. It is a variable so a test can
+// give an app a saved key without writing to the credential store.
+var storedAIKey = func() (string, error) { return readSecret(aiSecretKey) }
+
 // FetchModels lists the models the endpoint offers, for the settings
 // picker. The caller passes what the fields hold, so an address typed but
 // not yet saved still works; an empty key falls back to the stored one
@@ -278,7 +324,7 @@ func (a *App) FetchModels(baseURL, apiKey string) ([]string, error) {
 	// the gateway answers 401 instead of being trusted with the secret.
 	key := apiKey
 	if key == "" && sameEndpoint(baseURL, a.AIBaseURL()) {
-		key, _ = readSecret(aiSecretKey)
+		key, _ = storedAIKey()
 	}
 	c := ai.New(ai.Settings{BaseURL: baseURL, APIKey: key, Timeout: 20 * time.Second})
 	models, err := c.Models(ctx)

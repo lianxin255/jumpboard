@@ -4,32 +4,9 @@ package app
 
 import (
 	"context"
-	"net"
 	"strings"
 	"time"
-
-	"github.com/lianxin255/jumpboard/internal/model"
 )
-
-// portFree reports whether the port can be bound on all interfaces.
-func portFree(port int) bool {
-	l, err := net.Listen("tcp", ":"+itoa(port))
-	if err != nil {
-		return false
-	}
-	l.Close()
-	return true
-}
-
-// portFreeUDP reports whether the UDP port can be bound on all interfaces.
-func portFreeUDP(port int) bool {
-	c, err := net.ListenPacket("udp", ":"+itoa(port))
-	if err != nil {
-		return false
-	}
-	c.Close()
-	return true
-}
 
 // whoHolds names the processes holding a port, best effort: whatever lsof
 // can say on this machine, nothing when it cannot — absent, slow or silent.
@@ -85,6 +62,3 @@ func parseLSOF(out string) []procEntry {
 	}
 	return entries
 }
-
-// keep model imported for bindable's signature on every build.
-var _ = model.TCP

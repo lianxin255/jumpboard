@@ -3,6 +3,7 @@ package nginx
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -358,20 +359,28 @@ func TestPropListenPortIsTheRulesOwn(t *testing.T) {
 	})
 }
 
-// A rule that is switched off is not in the configuration at all.
+// Removing disabled rules must preserve both the exported bytes and the diagnostics.
 func TestPropDisabledRulesAreNotRendered(t *testing.T) {
+	opts := GenOptions{Now: fixedNow}
+	if lineServer.MatchString(Generate(nil, opts)) {
+		t.Fatal("empty configuration contains a server block")
+	}
 	rapid.Check(t, func(t *rapid.T) {
-		m := drawMapping(t, 0)
-		m.Enabled = false
-		m.Name = "off-" + rapid.StringMatching(`[a-z]{1,8}`).Draw(t, "suffix")
-
-		conf := Generate([]model.Mapping{m}, GenOptions{Now: fixedNow})
-
-		if strings.Contains(conf, m.Name) {
-			t.Fatalf("a disabled rule reached the configuration:\n%s", conf)
+		var all, enabled []model.Mapping
+		for i, n := 0, rapid.IntRange(1, 6).Draw(t, "rules"); i < n; i++ {
+			m := drawMapping(t, i)
+			if i == 0 {
+				m.Enabled = false
+			}
+			all = append(all, m)
+			if m.Enabled {
+				enabled = append(enabled, m)
+			}
 		}
-		if n := len(lineServer.FindAllString(conf, -1)); n != 0 {
-			t.Fatalf("%d server blocks for a disabled rule:\n%s", n, conf)
+		got, gotDropped := GenerateReport(all, opts)
+		want, wantDropped := GenerateReport(enabled, opts)
+		if got != want || !slices.Equal(gotDropped, wantDropped) {
+			t.Fatalf("disabled rows changed export: configuration equal=%v, dropped lines=%v want=%v", got == want, gotDropped, wantDropped)
 		}
 	})
 }
@@ -431,6 +440,30 @@ func directiveShape(line string) bool {
 	return tuningDirective(name)
 }
 
+// braceCount counts the braces nginx would see as block boundaries: the ones
+// outside quotes. A value may hold a brace as literal text — proxy_timeout
+// '{'; is balanced even though the text holds one more { than } — so counting
+// the raw characters would report a configuration that nginx reads as
+// balanced as unbalanced.
+func braceCount(conf string) (open, close int) {
+	var quote rune
+	for _, r := range conf {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '"' || r == '\'':
+			quote = r
+		case r == '{':
+			open++
+		case r == '}':
+			close++
+		}
+	}
+	return open, close
+}
+
 // bodyOf is a line without its trailing comment, for comparing what the
 // user wrote with what the configuration holds.
 func bodyOf(line string) string {
@@ -469,9 +502,13 @@ func TestPropExtraDirectivesOnlyAddDirectiveLines(t *testing.T) {
 					m.ExtraDirectives, line, got)
 			}
 		}
-		if a, b := strings.Count(got, "{"), strings.Count(got, "}"); a != b {
-			t.Fatalf("extra directives %q left the configuration unbalanced: %d { and %d }\n%s",
-				m.ExtraDirectives, a, b, got)
+		// Compared with the same rule without extra directives: the field may
+		// not change how many blocks the configuration opens or closes.
+		gotOpen, gotClose := braceCount(got)
+		baseOpen, baseClose := braceCount(want)
+		if gotOpen != baseOpen || gotClose != baseClose {
+			t.Fatalf("extra directives %q changed the block structure: %d { and %d } became %d { and %d }\n%s",
+				m.ExtraDirectives, baseOpen, baseClose, gotOpen, gotClose, got)
 		}
 	})
 }
@@ -806,6 +843,48 @@ func TestPropSavedRuleReportsWhatApplyReports(t *testing.T) {
 			if !atSave[d] {
 				t.Fatalf("apply drops %q but saving the rule said nothing about it (extra %q)",
 					d.Line, m.ExtraDirectives)
+			}
+		}
+	})
+}
+
+func TestPropProxyHeadersAlignWithProxyPass(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		m := model.Mapping{
+			Name: "align", Enabled: true, ListenPort: 8080,
+			ServerNames: "align.example.test", UpstreamHost: "localhost",
+			UpstreamPort: rapid.IntRange(1, 65535).Draw(t, "upstream port"),
+			ListenPath:   rapid.SampledFrom([]string{"/", "/api/", "/v1/search"}).Draw(t, "path"),
+			RedirectHTTP: rapid.Bool().Draw(t, "redirect"),
+			ProxyMode:    rapid.SampledFrom([]model.ProxyMode{model.ProxyStandard, model.ProxyCustom}).Draw(t, "mode"),
+		}
+		for _, proto := range []model.Protocol{model.HTTP, model.HTTPS} {
+			m.Protocol = proto
+			conf := Generate([]model.Mapping{m}, GenOptions{Now: fixedNow})
+			_, body, found := strings.Cut(conf, "    location "+m.ListenPath+" {\n")
+			body, _, end := strings.Cut(body, "\n    }")
+			if !found || !end {
+				t.Fatalf("%s: missing location for %s", proto, m.ListenPath)
+			}
+			passIndent := ""
+			var headerIndents []string
+			for _, line := range strings.Split(body, "\n") {
+				directive := strings.TrimLeft(line, " \t")
+				indent := strings.TrimSuffix(line, directive)
+				if strings.HasPrefix(directive, "proxy_pass ") {
+					passIndent = indent
+				}
+				if strings.HasPrefix(directive, "proxy_set_header ") {
+					headerIndents = append(headerIndents, indent)
+				}
+			}
+			if passIndent != "      " || len(headerIndents) == 0 {
+				t.Fatalf("%s: missing indented proxy_pass or default headers:\n%s", proto, body)
+			}
+			for _, indent := range headerIndents {
+				if indent != passIndent {
+					t.Fatalf("%s: header indentation %q differs from proxy_pass %q", proto, indent, passIndent)
+				}
 			}
 		}
 	})

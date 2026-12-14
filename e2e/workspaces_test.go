@@ -74,6 +74,7 @@ func TestWorkspaceSwitchRoundtrip(t *testing.T) {
 	if err := tt.Click("场景 家里"); err != nil {
 		t.Fatal(err)
 	}
+	waitIdle(t, tt, a, "the scene switch to finish")
 	waitFor(t, tt, "家里's rule in the table", func() bool { return tt.HasText("家里规则") })
 	if tt.HasText("公司规则") {
 		t.Error("公司's rule should be out of the table after the switch")
@@ -100,6 +101,7 @@ func TestWorkspaceSwitchRoundtrip(t *testing.T) {
 	if err := tt.Click("场景 默认"); err != nil {
 		t.Fatal(err)
 	}
+	waitIdle(t, tt, a, "the scene switch back to finish")
 	waitFor(t, tt, "公司's rule back in the table", func() bool { return tt.HasText("公司规则") })
 	if tt.HasText("家里规则") {
 		t.Error("家里's rule should be out of the table after switching back")

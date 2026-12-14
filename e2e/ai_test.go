@@ -31,18 +31,24 @@ func fakeOpenAIHandler(content string) http.Handler {
 	})
 }
 
-// TestAIEntryHiddenWithoutConfig checks that the AI button does not appear
-// before the feature is configured: a button that always fails is worse
-// than no button.
+// Both toolbar entries follow the current endpoint and model on every frame.
 func TestAIEntryHiddenWithoutConfig(t *testing.T) {
 	a := testApp(t)
 	tt := tester(t, a, 1200, 760)
-
-	if tt.HasText("AI 建映射") {
-		t.Errorf("the AI entry should be hidden: %v", tt.Texts())
+	if a.AIReady() || tt.HasText("AI 建映射") || tt.HasText("开始筛选") {
+		t.Fatal("AI actions should be hidden out of the box")
 	}
-	if a.AIReady() {
-		t.Error("AI should not be ready out of the box")
+	for _, settings := range [][2]string{{"", ""}, {"http://localhost", ""}, {"http://localhost", "model"}, {"", "model"}} {
+		if err := a.SetAI(settings[0], settings[1]); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		want := settings[0] != "" && settings[1] != ""
+		for _, label := range []string{"AI 建映射", "开始筛选"} {
+			if tt.HasText(label) != want {
+				t.Errorf("endpoint=%q model=%q: expected %s visible=%t", settings[0], settings[1], label, want)
+			}
+		}
 	}
 }
 
@@ -256,65 +262,46 @@ func fakeModels(t *testing.T, models ...string) *httptest.Server {
 	return srv
 }
 
-// TestAIListModels walks 拉取模型: configuring an endpoint, clicking the
-// button, and the built-in draft flow still working against the fetched
-// model. It checks the UI reaches the list rather than that a real gateway
-// answers.
+// 拉取只给空字段建议排序后的首项；保存始终采用用户最后选中或输入的值。
 func TestAIListModels(t *testing.T) {
-	a := testApp(t)
-	srv := fakeModels(t, "deepseek-chat", "gpt-4o-mini")
-	tt := tester(t, a, 1200, 900)
-
-	openSettings(t, tt, "")
-	fillFieldScrolled(t, tt, "接口地址", srv.URL)
-	// The AI card sits below the fold of the window's default height.
-	clickScrolled(t, tt, "拉取模型")
-	// The fetch runs in a goroutine; the model list lands and the card says so.
-	waitFor(t, tt, "the model list", func() bool {
-		return tt.HasText("已拉取 2 个模型")
-	})
-	// The fetch suggests the first sorted model into the field, so the
-	// user who only wanted a working default still has one step: 保存.
-	if err := tt.Click("保存"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !a.AIReady() {
-		t.Fatalf("saving a fetched model should make the AI ready: model=%q", a.AIModel())
-	}
-	if a.AIModel() != "deepseek-chat" {
-		t.Errorf("the suggestion should be the first sorted model: %q", a.AIModel())
-	}
-
-	// Choosing the second model from the picker changes what is saved.
-	reveal(t, tt, "从列表选")
-	if err := tt.Click("从列表选"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	// The picker's rows carry a 选-prefix label so a screen reader (and
-	// this test) can tell them from the field's own text.
-	if err := tt.Click("选 gpt-4o-mini"); err != nil {
-		t.Fatalf("the picker should list the fetched models: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("保存"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.AIModel() != "gpt-4o-mini" {
-		t.Errorf("choosing from the list should save the choice: %q", a.AIModel())
-	}
-
-	// A gateway whose list omits a model still accepts its name typed by
-	// hand: the field is the truth, the list only fills it in.
-	fillField(t, tt, "模型", "my-private-model")
-	if err := tt.Click("保存"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.AIModel() != "my-private-model" {
-		t.Errorf("a hand-typed model must not be discarded: %q", a.AIModel())
+	const first, second, manual = "deepseek-chat", "gpt-4o-mini", "my-private-model"
+	for _, models := range [][]string{{first, second}, {second, first}} {
+		for _, initial := range []string{"", manual} {
+			t.Run(models[0]+"/initial="+initial, func(t *testing.T) {
+				a := testApp(t)
+				srv := fakeModels(t, models...)
+				tt := tester(t, a, 1200, 900)
+				openSettings(t, tt, "")
+				fillFieldScrolled(t, tt, "接口地址", srv.URL)
+				if initial != "" {
+					fillFieldScrolled(t, tt, "模型", initial)
+				}
+				clickScrolled(t, tt, "拉取模型")
+				waitFor(t, tt, "两个候选模型", func() bool { return tt.HasText("已拉取 2 个模型") })
+				saveAndCheck := func(want string) {
+					t.Helper()
+					clickScrolled(t, tt, "保存")
+					tt.Frame()
+					if got := a.AIModel(); !a.AIReady() || got != want {
+						t.Fatalf("保存后的模型为 %q，期望 %q", got, want)
+					}
+				}
+				if initial == "" {
+					saveAndCheck(first)
+				} else {
+					saveAndCheck(initial)
+				}
+				for _, choice := range []string{second, first} {
+					clickScrolled(t, tt, "从列表选")
+					tt.Frame()
+					clickScrolled(t, tt, "选 "+choice)
+					tt.Frame()
+					saveAndCheck(choice)
+				}
+				fillFieldScrolled(t, tt, "模型", manual)
+				saveAndCheck(manual)
+			})
+		}
 	}
 }
 

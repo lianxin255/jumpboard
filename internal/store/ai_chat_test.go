@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -325,6 +326,105 @@ func TestLegacyChatRowsAdopted(t *testing.T) {
 	// A second listing is stable: no duplicate adoption.
 	if again, _ := s.ListAIChatSessions(DefaultWorkspaceID); len(again) != 1 || again[0].ID != sess.ID {
 		t.Errorf("adoption must run once: %+v", again)
+	}
+}
+
+// TestMigrationsUpgradeLegacyAIChatTables opens a database whose chat
+// tables predate conversations. The migration must add the owner and
+// outcome columns without touching the old rows, and the defaults must
+// match what a freshly created database would hold.
+func TestMigrationsUpgradeLegacyAIChatTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(ddlFromSchema(t, "workspaces")); err != nil {
+		t.Fatalf("building legacy workspaces: %v", err)
+	}
+	for _, ddl := range []string{
+		`CREATE TABLE ai_chat_turns (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+			role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+			content TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE ai_chat_drafts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			operation TEXT NOT NULL DEFAULT 'create' CHECK(operation IN ('create','update')),
+			target_id TEXT,
+			original TEXT,
+			proposed TEXT NOT NULL,
+			explanation TEXT NOT NULL DEFAULT ''
+		)`,
+	} {
+		if _, err := legacy.Exec(ddl); err != nil {
+			t.Fatalf("building legacy AI chat schema: %v", err)
+		}
+	}
+	if _, err := legacy.Exec(`INSERT INTO workspaces (id, name, created_at) VALUES (?, '默认场景', 1)`, DefaultWorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`INSERT INTO ai_chat_turns (workspace_id, role, content, created_at) VALUES (?, 'user', '旧问题', 10)`, DefaultWorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`INSERT INTO ai_chat_drafts (workspace_id, sort_order, operation, proposed, explanation) VALUES (?, 0, 'create', ?, '说明')`,
+		DefaultWorkspaceID, string(draftJSON(t, "旧草稿"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("opening the legacy chat database: %v", err)
+	}
+	defer s.Close()
+
+	for table, required := range map[string][]string{
+		"ai_chat_turns":  {"session_id", "state", "error", "note"},
+		"ai_chat_drafts": {"session_id", "turn_id", "state"},
+	} {
+		cols, err := s.tableColumns(table)
+		if err != nil {
+			t.Fatalf("reading %s columns: %v", table, err)
+		}
+		for _, name := range required {
+			if !cols[name] {
+				t.Errorf("%s.%s missing after migration", table, name)
+			}
+		}
+	}
+
+	var sessionID, state, errMsg, note string
+	if err := s.DB().QueryRow(`SELECT session_id, state, error, note FROM ai_chat_turns WHERE content = '旧问题'`).
+		Scan(&sessionID, &state, &errMsg, &note); err != nil {
+		t.Fatalf("reading migrated turn: %v", err)
+	}
+	if sessionID != "" || state != "" || errMsg != "" || note != "" {
+		t.Errorf("migrated turn defaults = (%q, %q, %q, %q), want empty strings", sessionID, state, errMsg, note)
+	}
+
+	var draftSession string
+	var turnID int64
+	var draftState string
+	if err := s.DB().QueryRow(`SELECT session_id, turn_id, state FROM ai_chat_drafts WHERE explanation = '说明'`).
+		Scan(&draftSession, &turnID, &draftState); err != nil {
+		t.Fatalf("reading migrated draft: %v", err)
+	}
+	if draftSession != "" || turnID != 0 || draftState != "pending" {
+		t.Errorf("migrated draft defaults = (%q, %d, %q), want (\"\", 0, \"pending\")", draftSession, turnID, draftState)
+	}
+
+	for _, index := range []string{"idx_ai_chat_turns_workspace", "idx_ai_chat_drafts_workspace"} {
+		var name string
+		if err := s.DB().QueryRow(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?`, index).Scan(&name); err != nil {
+			t.Errorf("index %s missing after migration: %v", index, err)
+		}
 	}
 }
 

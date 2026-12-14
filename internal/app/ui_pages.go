@@ -18,7 +18,9 @@ func timeAt(ms int64) time.Time { return time.UnixMilli(ms) }
 // logsPage shows the operation log and the engine's access log.
 func (v *View) logsPage(c *ui.Context, t Tokens) {
 	a := v.App
-	_, logs, _, _, _, _, busy, _ := a.Snapshot()
+	a.mu.Lock()
+	logs, busy := a.logs, a.busy
+	a.mu.Unlock()
 
 	ui.Column(c).Fill().Padding(PagePadY, PagePadX).Gap(PageGap).Children(func() {
 		// The window bar carries this page's name and the engine's state;
@@ -57,7 +59,8 @@ func (v *View) logsPage(c *ui.Context, t Tokens) {
 				// The interpretation is offered only when there is a log to
 				// read: a button that would answer "nothing to interpret"
 				// is worse than none.
-				if a.AIReady() && a.NginxLogRead() {
+				ready := a.AIReady()
+				if ready && a.NginxLogRead() {
 					if SecondaryAction(c, t, "解读访问日志", busy).
 						Tooltip("把当前 access.log 的尾部交给模型总结").Clicked() {
 						a.RunBackground(a.InterpretAccessLog)
@@ -68,7 +71,7 @@ func (v *View) logsPage(c *ui.Context, t Tokens) {
 				// answer lands on the card below, beside the access log's
 				// own interpretation. It asks only for AI: the file it reads
 				// is not the engine's log, so the read switch is not its gate.
-				if a.AIReady() {
+				if ready {
 					if SecondaryAction(c, t, "解读文件…", busy).
 						Tooltip("选一份 .conf / .log / .txt 交给模型解读，比如外部 nginx 的 error.log").Clicked() {
 						v.interpretFilePicker()
@@ -241,7 +244,9 @@ func formatClock(ms int64) string {
 // dialog keeps the deep compare and 回滚 keeps its confirmation.
 func (v *View) historyPage(c *ui.Context, t Tokens) {
 	a := v.App
-	_, _, snaps, _, _, _, busy, _ := a.Snapshot()
+	a.mu.Lock()
+	snaps, busy := a.snapshots, a.busy
+	a.mu.Unlock()
 
 	ui.Column(c).Fill().Padding(PagePadY, PagePadX).Gap(PageGap).Children(func() {
 		// The window bar carries the page's name and the engine's state;
@@ -434,7 +439,9 @@ func settingsSections() []settingsSection {
 // old scroll is one click away instead.
 func (v *View) settingsPage(c *ui.Context, t Tokens) {
 	a := v.App
-	_, _, _, wl, _, _, busy, _ := a.Snapshot()
+	a.mu.Lock()
+	wl, busy := a.whitelist, a.busy
+	a.mu.Unlock()
 
 	if v.settingsSection < 0 || v.settingsSection > 7 {
 		v.settingsSection = 0

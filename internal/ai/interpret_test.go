@@ -21,73 +21,50 @@ func TestInterpret(t *testing.T) {
 		`"risks":["数据库暴露在 0.0.0.0"],` +
 		`"notes":["proxy_timeout 已延长"]}`
 	for _, tc := range []struct {
-		name    string
-		reply   string
-		wantErr string
-		check   func(t *testing.T, it Interpretation)
+		name     string
+		reply    string
+		wantErr  string
+		contains []string
+		exact    bool
 	}{
 		{
 			name:  "the full schema renders as the card's markdown",
 			reply: full,
-			check: func(t *testing.T, it Interpretation) {
-				for _, want := range []string{
-					"### 摘要\n\n9000 端口转发到内网 MySQL",
-					"### 谁在听\n\n- 本机 9000 端口",
-					"### 转发关系\n\n- 9000 → 192.168.1.10:3306",
-					"### 冲突与风险\n\n- 数据库暴露在 0.0.0.0",
-					"### 注意事项\n\n- proxy_timeout 已延长",
-				} {
-					if !strings.Contains(it.Text, want) {
-						t.Errorf("the rendered markdown misses %q:\n%s", want, it.Text)
-					}
-				}
+			contains: []string{
+				"### 摘要\n\n9000 端口转发到内网 MySQL",
+				"### 谁在听\n\n- 本机 9000 端口",
+				"### 转发关系\n\n- 9000 → 192.168.1.10:3306",
+				"### 冲突与风险\n\n- 数据库暴露在 0.0.0.0",
+				"### 注意事项\n\n- proxy_timeout 已延长",
 			},
 		},
 		{
-			name:  "a code fence",
-			reply: "```json\n" + full + "\n```",
-			check: func(t *testing.T, it Interpretation) {
-				if !strings.Contains(it.Text, "### 摘要\n\n9000 端口转发到内网 MySQL") {
-					t.Errorf("a fenced reply should parse: %+v", it)
-				}
-			},
+			name:     "a code fence",
+			reply:    "```json\n" + full + "\n```",
+			contains: []string{"### 摘要\n\n9000 端口转发到内网 MySQL"},
 		},
 		{
 			name: "chinese aliases and single-string lists",
 			reply: `{"总结":"一个反代站点","谁在听":"本机 80 端口",` +
 				`"转发关系":["80 → 内网 web"],"冲突与风险":"80 端口未加密",` +
 				`"注意事项":["无"]}`,
-			check: func(t *testing.T, it Interpretation) {
-				for _, want := range []string{
-					"### 摘要\n\n一个反代站点",
-					"### 谁在听\n\n- 本机 80 端口",
-					"### 转发关系\n\n- 80 → 内网 web",
-					"### 冲突与风险\n\n- 80 端口未加密",
-					"### 注意事项\n\n- 无",
-				} {
-					if !strings.Contains(it.Text, want) {
-						t.Errorf("the rendered markdown misses %q:\n%s", want, it.Text)
-					}
-				}
+			contains: []string{
+				"### 摘要\n\n一个反代站点",
+				"### 谁在听\n\n- 本机 80 端口",
+				"### 转发关系\n\n- 80 → 内网 web",
+				"### 冲突与风险\n\n- 80 端口未加密",
+				"### 注意事项\n\n- 无",
 			},
 		},
 		{
-			name:  "a non-string entry is dropped, not the list",
-			reply: `{"summary":"s","risks":["端口冲突",42,{"a":1}]}`,
-			check: func(t *testing.T, it Interpretation) {
-				if !strings.Contains(it.Text, "### 冲突与风险\n\n- 端口冲突") {
-					t.Errorf("risks: %+v", it)
-				}
-			},
+			name:     "a non-string entry is dropped, not the list",
+			reply:    `{"summary":"s","risks":["端口冲突",42,{"a":1}]}`,
+			contains: []string{"### 冲突与风险\n\n- 端口冲突"},
 		},
 		{
-			name:  "a partial reply is still an interpretation",
-			reply: `{"summary":"只有总结"}`,
-			check: func(t *testing.T, it Interpretation) {
-				if !strings.Contains(it.Text, "### 摘要\n\n只有总结") {
-					t.Errorf("interpretation: %+v", it)
-				}
-			},
+			name:     "a partial reply is still an interpretation",
+			reply:    `{"summary":"只有总结"}`,
+			contains: []string{"### 摘要\n\n只有总结"},
 		},
 		{
 			name:    "an empty object has nothing to show",
@@ -97,12 +74,7 @@ func TestInterpret(t *testing.T) {
 		{
 			name:  "plain markdown passes through untouched",
 			reply: "### 摘要\n\n这是一个反代站点。",
-			check: func(t *testing.T, it Interpretation) {
-				want := "### 摘要\n\n这是一个反代站点。"
-				if strings.TrimSpace(it.Text) != want {
-					t.Errorf("text = %q, want %q untouched", it.Text, want)
-				}
-			},
+			exact: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,8 +94,13 @@ func TestInterpret(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.check != nil {
-				tc.check(t, it)
+			for _, want := range tc.contains {
+				if !strings.Contains(it.Text, want) {
+					t.Errorf("the rendered markdown misses %q:\n%s", want, it.Text)
+				}
+			}
+			if tc.exact && strings.TrimSpace(it.Text) != tc.reply {
+				t.Errorf("text = %q, want %q untouched", it.Text, tc.reply)
 			}
 		})
 	}

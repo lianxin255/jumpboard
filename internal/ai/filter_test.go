@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 // filterRows is a small table the filter tests ask about: an enabled
@@ -226,4 +229,42 @@ func TestFilterMappingsSendsContext(t *testing.T) {
 			t.Errorf("the user message should not carry %q", missed)
 		}
 	}
+}
+
+// 筛选保留表中存在的 ID，按回复中首次出现的顺序输出。
+func TestPropFilterKeepsFirstMatchingIDs(t *testing.T) {
+	replies := make(chan []byte, 1)
+	srv := fakeLLM(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reply := <-replies:
+			w.Write(reply)
+		default:
+			http.Error(w, "unexpected filter request", http.StatusBadRequest)
+		}
+	})
+	client := New(Settings{BaseURL: srv.URL, Model: "fixture"})
+	id := rapid.StringMatching("[a-f]")
+	rapid.Check(t, func(t *rapid.T) {
+		table := rapid.SliceOfN(id, 1, 24).Draw(t, "table")
+		answer := rapid.SliceOfN(id, 0, 24).Draw(t, "answer")
+		rows := make([]MappingSummary, len(table))
+		for i, key := range table {
+			rows[i].ID = key
+		}
+		content, err := json.Marshal(map[string][]string{"ids": answer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		replies <- chatReply(string(content))
+		got, err := client.FilterMappings(context.Background(), "匹配", rows)
+		var want []string
+		for _, key := range answer {
+			if slices.Contains(table, key) && !slices.Contains(want, key) {
+				want = append(want, key)
+			}
+		}
+		if err != nil || got.IDs == nil || !slices.Equal(got.IDs, want) {
+			t.Fatalf("got %v (%v), want %v", got.IDs, err, want)
+		}
+	})
 }

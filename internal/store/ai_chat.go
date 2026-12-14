@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/lianxin255/jumpboard/internal/model"
 )
 
 // AIChatSession is one conversation in a scene.
@@ -57,13 +59,20 @@ type AIChatDraft struct {
 }
 
 // ensureDefaultWorkspace gives a Store opened directly (as storage tests
-// and importers do) the same valid default scene opening the App has.
-// The INSERT is a no-op once a scene exists. The caller holds writeMu.
+// and importers do) the same valid default scene opening the App has. It
+// reads first: the scene is there in every app that has opened, and a
+// write naming it would count as a rule change for the frame caches. The
+// caller holds writeMu.
 func (s *Store) ensureDefaultWorkspace() error {
-	if _, err := s.db.Exec(`INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (?, ?, ?)`, DefaultWorkspaceID, DefaultWorkspaceName, nowMillis()); err != nil {
+	err := s.db.QueryRow(`SELECT 1 FROM workspaces WHERE id = ?`, DefaultWorkspaceID).Scan(new(int))
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return nil
+	_, err = s.db.Exec(`INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (?, ?, ?)`, DefaultWorkspaceID, DefaultWorkspaceName, nowMillis())
+	return err
 }
 
 // CreateAIChatSession adds an empty conversation to a scene.
@@ -168,11 +177,7 @@ func (s *Store) adoptLegacyChat(workspaceID string) error {
 // instead of stopping at the product names.
 func ChatTitle(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
-	r := []rune(text)
-	if len(r) <= chatTitleMax {
-		return text
-	}
-	return string(r[:chatTitleMax]) + "…"
+	return model.LimitRunes(text, chatTitleMax, "…")
 }
 
 // chatTitleMax is how many characters of the first message a stored title

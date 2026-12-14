@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,13 +18,14 @@ import (
 
 // Local is the engine that runs the rules itself, in this process.
 type Local struct {
-	mu      sync.Mutex
-	running map[ruleKey]forwarder
-	rules   []ruleEntry
-	spec    Spec
-	access  *accessLog
-	status  Status
-	started time.Time
+	mu           sync.Mutex
+	running      map[ruleKey]forwarder
+	rules        []ruleEntry
+	ruleProblems map[string]string
+	spec         Spec
+	access       *accessLog
+	status       Status
+	started      time.Time
 	// lastWarning holds the directives that could not be honored.
 	lastWarning []string
 	// events is poked whenever a rule's counters moved — a connection
@@ -81,17 +83,17 @@ func (l *Local) Rules() []RuleStatus {
 	out := make([]RuleStatus, 0, len(l.rules))
 	for _, entry := range l.rules {
 		row := entry.status
+		if row.Err != "" {
+			out = append(out, row)
+			continue
+		}
 		// An HTTP rule is served by its port's server, which the key
 		// names; a stream rule by its own listener.
 		f, ok := l.running[entry.key]
 		if !ok && (entry.key.proto == model.HTTP || entry.key.proto == model.HTTPS) {
-			// The port's server holds several routes: it is found by the
-			// listen address alone.
-			for key, other := range l.running {
-				if key.listen == entry.key.listen && (key.proto == model.HTTP || key.proto == model.HTTPS) {
-					f, ok = other, true
-					break
-				}
+			key, found := l.webKey(entry.key.listen)
+			if found {
+				f, ok = l.running[key]
 			}
 		}
 		if ok {
@@ -110,6 +112,7 @@ func (l *Local) Rules() []RuleStatus {
 func (l *Local) Stop() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	defer l.updateRuleStates()
 	for key, f := range l.running {
 		_ = f.Close()
 		delete(l.running, key)
@@ -141,6 +144,7 @@ func (l *Local) Stop() error {
 func (l *Local) Apply(spec Spec) (Result, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	defer l.updateRuleStates()
 
 	var res Result
 	warnings := unsupportedDirectives(spec.Mappings)
@@ -168,7 +172,7 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		byPort[m.ListenPort] = append(byPort[m.ListenPort], r)
 	}
 
-	want := map[ruleKey]bool{}
+	retargeted := map[ruleKey]bool{}
 	next := map[ruleKey]forwarder{}
 	var opened []forwarder
 	whitelist := parseWhitelist(spec.WhitelistIPs)
@@ -179,9 +183,8 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		if !m.Protocol.IsStream() {
 			continue
 		}
-		upstream := net.JoinHostPort(m.UpstreamHost, fmt.Sprint(m.UpstreamPort))
-		addr := listenAddr(m.ListenPort)
-		key := ruleKey{proto: m.Protocol, listen: addr, upstream: upstream}
+		key := ruleKey{proto: m.Protocol, listen: listenAddr(m.ListenPort),
+			upstream: net.JoinHostPort(m.UpstreamHost, strconv.Itoa(m.UpstreamPort))}
 		if _, ok := l.running[key]; ok {
 			continue
 		}
@@ -190,7 +193,7 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		// would fail with "address already in use" — and changing a
 		// backend is the most common edit there is. It is switched in
 		// phase two, once nothing can fail any more.
-		if _, _, ok := l.streamOn(addr, m.Protocol); ok {
+		if _, _, ok := l.streamOn(key.listen, m.Protocol); ok {
 			continue
 		}
 		idle := idleFor(m, spec)
@@ -202,28 +205,28 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 			err error
 		)
 		if m.Protocol == model.UDP {
-			f, err = newUDPForwarder(addr, upstream, idle, whitelist, l.poke)
+			f, err = newUDPForwarder(key.listen, key.upstream, idle, whitelist, l.poke)
 		} else {
-			f, err = newTCPForwarder(addr, upstream, idle, l.access, whitelist, l.poke)
+			f, err = newTCPForwarder(key.listen, key.upstream, idle, l.access, whitelist, l.poke)
 		}
 		if err != nil {
 			closeAll(opened)
 			return res, &ErrBind{Port: m.ListenPort, Proto: strings.ToUpper(string(m.Protocol)), Err: err}
 		}
-		want[key] = true
 		next[key] = f
 		fresh[key] = true
 		opened = append(opened, f)
-		res.Started = append(res.Started, addr)
+		res.Started = append(res.Started, key.listen)
 	}
 
 	// Phase one: the HTTP and HTTPS ports nothing is serving yet.
 	type webPlan struct {
-		port   int
-		proto  model.Protocol
-		routes []route
-		cfg    *tls.Config
-		key    ruleKey
+		port    int
+		proto   model.Protocol
+		routes  []route
+		cfg     *tls.Config
+		key     ruleKey
+		heldKey ruleKey
 	}
 	var held []webPlan
 	for port, routes := range byPort {
@@ -248,7 +251,8 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 			return res, &ErrBind{Port: port, Proto: strings.ToUpper(string(proto)), Err: err}
 		}
 		plan := webPlan{port: port, proto: proto, routes: routes, cfg: cfg, key: key}
-		if l.webOn(key.listen) {
+		if heldKey, ok := l.webKey(key.listen); ok {
+			plan.heldKey = heldKey
 			held = append(held, plan)
 			continue
 		}
@@ -257,7 +261,6 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 			closeAll(opened)
 			return res, &ErrBind{Port: port, Proto: strings.ToUpper(string(proto)), Err: err}
 		}
-		want[key] = true
 		next[key] = f
 		opened = append(opened, f)
 		res.Started = append(res.Started, key.listen)
@@ -273,34 +276,18 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 	// the whole apply.
 	for _, p := range held {
 		wantCfg := webConfigFor(p.proto, p.routes, spec, l.access)
-		var keptKey ruleKey
-		var kept *httpForwarder
-		for k, old := range l.running {
-			if k.listen != p.key.listen || (k.proto != model.HTTP && k.proto != model.HTTPS) {
-				continue
-			}
-			if f, ok := old.(*httpForwarder); ok && f.config.same(wantCfg) {
-				keptKey, kept = k, f
-			}
-		}
-		if kept != nil {
-			want[keptKey] = true
-			next[keptKey] = kept
+		old := l.running[p.heldKey]
+		if f, ok := old.(*httpForwarder); ok && f.config.same(wantCfg) {
+			next[p.heldKey] = f
 			continue
 		}
-		for k, old := range l.running {
-			if k.listen == p.key.listen && (k.proto == model.HTTP || k.proto == model.HTTPS) {
-				want[k] = true
-				_ = old.Close()
-				delete(l.running, k)
-			}
-		}
+		_ = old.Close()
+		delete(l.running, p.heldKey)
 		f, err := startHTTPForwarder(p.port, p.proto, p.routes, spec, l.access, p.cfg)
 		if err != nil {
 			closeAll(opened)
 			return res, &ErrBind{Port: p.port, Proto: strings.ToUpper(string(p.proto)), Err: err}
 		}
-		want[p.key] = true
 		next[p.key] = f
 		opened = append(opened, f)
 		res.Started = append(res.Started, p.key.listen)
@@ -310,13 +297,12 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 	// match and the retarget get the current whitelist here: a filter that
 	// only reaches new listeners leaves a running rule answering addresses
 	// the user just removed.
-	for _, m := range spec.Mappings {
-		if !m.Protocol.IsStream() {
+	rows := statuses(spec.Mappings, broken)
+	for i := range rows {
+		key := rows[i].key
+		if !key.proto.IsStream() {
 			continue
 		}
-		upstream := net.JoinHostPort(m.UpstreamHost, fmt.Sprint(m.UpstreamPort))
-		addr := listenAddr(m.ListenPort)
-		key := ruleKey{proto: m.Protocol, listen: addr, upstream: upstream}
 		if fresh[key] {
 			continue
 		}
@@ -324,24 +310,22 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 			if r, ok := existing.(streamRetargeter); ok {
 				r.setWhitelist(whitelist)
 			}
-			want[key] = true
 			next[key] = existing
-			res.Retargeted = append(res.Retargeted, addr)
+			res.Retargeted = append(res.Retargeted, key.listen)
 			continue
 		}
-		if old, oldKey, ok := l.streamOn(addr, m.Protocol); ok {
+		if old, oldKey, ok := l.streamOn(key.listen, key.proto); ok {
 			// The listener moves to the map under its new key; the entry
 			// under the old one must survive the "close what is no longer
 			// wanted" pass, because both keys name the same forwarder.
-			// oldKey is the key as it sits in the map, not old.key(): a
+			// Use the key stored in the map for this listener: a
 			// stream forwarder reports its bound address, which differs in
 			// form from the ":port" these keys are built from.
-			old.setUpstream(upstream)
+			old.setUpstream(key.upstream)
 			old.setWhitelist(whitelist)
-			want[oldKey] = true
-			want[key] = true
+			retargeted[oldKey] = true
 			next[key] = old
-			res.Retargeted = append(res.Retargeted, addr)
+			res.Retargeted = append(res.Retargeted, key.listen)
 			continue
 		}
 	}
@@ -349,14 +333,11 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 	// The HTTP→HTTPS redirects. One listener on port 80 serves every
 	// mapping that asks for one, the way the generated configuration's
 	// shared redirect block did.
-	res.Warnings = append(res.Warnings, l.applyRedirects(spec, byPort, want, next, &opened)...)
+	res.Warnings = append(res.Warnings, l.applyRedirects(spec, byPort, next)...)
 
 	// Close what is no longer wanted.
 	for key, f := range l.running {
-		if want[key] {
-			continue
-		}
-		if _, replaced := next[key]; replaced {
+		if _, kept := next[key]; kept || retargeted[key] {
 			continue
 		}
 		_ = f.Close()
@@ -369,7 +350,7 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 	l.status = Running
 	l.started = time.Now()
 	l.lastWarning = warnings
-	l.rules = statuses(spec.Mappings, broken)
+	l.rules = rows
 
 	sort.Strings(res.Started)
 	sort.Strings(res.Stopped)
@@ -400,15 +381,15 @@ type streamRetargeter interface {
 	setWhitelist([]*net.IPNet)
 }
 
-// webOn reports whether an HTTP or HTTPS server is serving an address, so
-// the caller knows the port cannot be bound until that server lets go.
-func (l *Local) webOn(addr string) bool {
-	for k := range l.running {
-		if k.listen == addr && (k.proto == model.HTTP || k.proto == model.HTTPS) {
-			return true
-		}
+// Web listeners use one protocol per port and have no upstream in their key.
+func (l *Local) webKey(addr string) (ruleKey, bool) {
+	key := ruleKey{listen: addr, proto: model.HTTP}
+	if _, ok := l.running[key]; ok {
+		return key, true
 	}
-	return false
+	key.proto = model.HTTPS
+	_, ok := l.running[key]
+	return key, ok
 }
 
 // applyRedirects starts or keeps the port-80 listener that sends plain
@@ -419,7 +400,7 @@ func (l *Local) webOn(addr string) bool {
 // instead of failing the apply, because the TLS rules it belongs to still
 // work without it.
 func (l *Local) applyRedirects(spec Spec, byPort map[int][]route,
-	want map[ruleKey]bool, next map[ruleKey]forwarder, opened *[]forwarder) []string {
+	next map[ruleKey]forwarder) []string {
 
 	if _, taken := byPort[80]; taken {
 		return []string{"HTTP→HTTPS 跳转未生效：80 端口已由 HTTP 规则使用"}
@@ -442,7 +423,6 @@ func (l *Local) applyRedirects(spec Spec, byPort map[int][]route,
 	key := ruleKey{proto: redirectProto, listen: listenAddr(80),
 		upstream: strings.Join(spec.WhitelistIPs, ",")}
 	if existing, ok := l.running[key]; ok {
-		want[key] = true
 		next[key] = existing
 		return nil
 	}
@@ -457,24 +437,22 @@ func (l *Local) applyRedirects(spec Spec, byPort map[int][]route,
 	if err != nil {
 		return []string{"HTTP→HTTPS 跳转未生效：无法监听 80 端口（需要管理员权限或端口被占用）"}
 	}
-	want[key] = true
 	next[key] = f
-	*opened = append(*opened, f)
 	return nil
 }
 
-// statuses builds the per-rule rows the window shows.
 // statuses builds the per-rule rows the window shows. broken maps a
 // mapping ID to why its route could not be built: such a rule is not
 // listening, whatever its port's server does for the rules that did build.
 func statuses(mappings []model.Mapping, broken map[string]string) []ruleEntry {
 	out := make([]ruleEntry, 0, len(mappings))
 	for _, m := range mappings {
-		upstream := net.JoinHostPort(m.UpstreamHost, fmt.Sprint(m.UpstreamPort))
+		key := ruleKey{proto: m.Protocol, listen: listenAddr(m.ListenPort)}
+		upstream := net.JoinHostPort(m.UpstreamHost, strconv.Itoa(m.UpstreamPort))
 		row := RuleStatus{
 			MappingID: m.ID,
 			Name:      m.Name,
-			Listen:    listenAddr(m.ListenPort),
+			Listen:    key.listen,
 			Backend:   upstream,
 		}
 		if m.ListenPort == 0 {
@@ -486,20 +464,11 @@ func statuses(mappings []model.Mapping, broken map[string]string) []ruleEntry {
 			// port's server, however well that server is doing for the
 			// rules that did build.
 			row.Err = msg
-			row.Listening = false
 		}
-		key := ruleKey{proto: m.Protocol, listen: listenAddr(m.ListenPort), upstream: upstream}
 		if m.Protocol.IsStream() {
-			out = append(out, ruleEntry{status: row, key: key})
-			continue
+			key.upstream = upstream
 		}
-		// An HTTP route is served by its port's server, whose key has no
-		// upstream of its own.
-		row.Backend = upstream
-		out = append(out, ruleEntry{
-			status: row,
-			key:    ruleKey{proto: m.Protocol, listen: listenAddr(m.ListenPort)},
-		})
+		out = append(out, ruleEntry{status: row, key: key})
 	}
 	return out
 }
@@ -573,6 +542,8 @@ func parseTimeout(extra string) time.Duration {
 	return time.Duration(n) * time.Second
 }
 
+var directiveName = regexp.MustCompile(`^\s*([a-z_]+)`)
+
 // unsupportedDirectives reports the directives the engine cannot honor, so
 // that the user learns what an edit means rather than finding a directive
 // silently missing.
@@ -585,16 +556,15 @@ func unsupportedDirectives(mappings []model.Mapping) []string {
 		"proxy_buffering":       true,
 		"proxy_set_header":      true,
 	}
-	directive := regexp.MustCompile(`^\s*([a-z_]+)`)
 	var out []string
 	for _, m := range mappings {
 		for _, key := range []string{m.ExtraDirectives, m.ProxyHeaders} {
-			for _, line := range strings.Split(key, "\n") {
+			for line := range strings.SplitSeq(key, "\n") {
 				line = strings.TrimSpace(line)
 				if line == "" {
 					continue
 				}
-				sub := directive.FindStringSubmatch(line)
+				sub := directiveName.FindStringSubmatch(line)
 				if sub == nil || known[sub[1]] {
 					continue
 				}
@@ -603,13 +573,6 @@ func unsupportedDirectives(mappings []model.Mapping) []string {
 		}
 	}
 	return out
-}
-
-// LogDir is where the engine writes its logs, for the window.
-func (l *Local) LogDir() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.spec.LogDir
 }
 
 // openAccess makes sure the access log is open.
@@ -758,7 +721,8 @@ func (l *Local) streamHeld(addr string, proto model.Protocol) bool {
 func (l *Local) webHeld(addr string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.webOn(addr)
+	_, ok := l.webKey(addr)
+	return ok
 }
 
 // probeTCPPort is the check's probe of a TCP port: the address Apply binds,
@@ -812,25 +776,32 @@ func probeUDPPort(port int) error {
 func (l *Local) RuleState(mappingID string) (listening bool, problem string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, entry := range l.rules {
-		if entry.status.MappingID != mappingID {
-			continue
-		}
-		if entry.status.Err != "" {
-			return false, entry.status.Err
-		}
-		_, ok := l.running[entry.key]
-		if ok {
-			return true, ""
-		}
-		if entry.key.proto == model.HTTP || entry.key.proto == model.HTTPS {
-			for key := range l.running {
-				if key.listen == entry.key.listen {
-					return true, ""
-				}
-			}
-		}
+	why, ok := l.ruleProblems[mappingID]
+	if !ok {
 		return false, "未应用"
 	}
-	return false, "未应用"
+	return why == "", why
+}
+
+// updateRuleStates runs with mu held, including on failed rebinds where
+// Apply may already have released a listener.
+func (l *Local) updateRuleStates() {
+	l.ruleProblems = make(map[string]string, len(l.rules))
+	addresses := make(map[string]bool, len(l.running))
+	for key := range l.running {
+		addresses[key.listen] = true
+	}
+	// Preserve the first occurrence if a caller supplied a repeated ID.
+	for i := len(l.rules) - 1; i >= 0; i-- {
+		entry := &l.rules[i]
+		why := entry.status.Err
+		if why == "" {
+			_, listening := l.running[entry.key]
+			web := entry.key.proto == model.HTTP || entry.key.proto == model.HTTPS
+			if !listening && !(web && addresses[entry.key.listen]) {
+				why = "未应用"
+			}
+		}
+		l.ruleProblems[entry.status.MappingID] = why
+	}
 }

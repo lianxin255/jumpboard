@@ -18,9 +18,6 @@ import (
 // forwarders.
 type forwarder interface {
 	Close() error
-	// key says what the rule is bound to, so that a reapply can tell an
-	// unchanged rule from a changed one.
-	key() ruleKey
 	// stats reports the counters the UI shows. mappingID names the rule
 	// asked about: an HTTP port serves several rules and counts each one's
 	// bytes apart, while a stream listener serves one rule and ignores the
@@ -41,6 +38,63 @@ type ruleStats struct {
 	lastCloseAt time.Time
 	lastErrAt   time.Time
 	lastErr     string
+}
+
+// connectionSnapshot reads the active count before the total. Admission
+// increments the total first, so this order cannot put a new active
+// connection in a snapshot whose total was read before that connection.
+func connectionSnapshot(active func() int, total func() int64) (int, int64) {
+	activeCount := active()
+	return activeCount, total()
+}
+
+// trafficSnapshot reads bytes before the connection counts. A connection is
+// counted before it moves bytes, so bytes in a snapshot always belong to a
+// connection the same snapshot has already counted.
+func trafficSnapshot(bytes func() (int64, int64), active func() int, total func() int64) ruleStats {
+	bytesIn, bytesOut := bytes()
+	activeCount, connections := connectionSnapshot(active, total)
+	return ruleStats{bytesIn: bytesIn, bytesOut: bytesOut, active: activeCount, connections: connections}
+}
+
+// ruleTraffic counts traffic for one stream listener or one HTTP route.
+// Retargeting a stream keeps these counters with the listening socket.
+type ruleTraffic struct {
+	in, out   atomic.Int64
+	conns     atomic.Int64
+	active    atomic.Int32
+	lastClose atomic.Int64
+	lastErrAt atomic.Int64
+	lastErr   atomic.Pointer[string]
+	poke      func()
+}
+
+// Writers count a connection before its bytes. Read bytes first so a new
+// connection cannot contribute bytes to a snapshot reporting zero connections.
+func (r *ruleTraffic) stats(string) ruleStats {
+	stats := trafficSnapshot(
+		func() (int64, int64) { return r.in.Load(), r.out.Load() },
+		func() int { return int(r.active.Load()) },
+		func() int64 { return r.conns.Load() },
+	)
+	stats.lastCloseAt = time.Unix(0, r.lastClose.Load())
+	stats.lastErrAt = time.Unix(0, r.lastErrAt.Load())
+	stats.lastErr = ptrValue(r.lastErr.Load())
+	return stats
+}
+
+// recordErr folds a refusal of the upstream into the rule's history: what
+// went wrong and when. The last error is all the UI keeps.
+func (r *ruleTraffic) recordErr(msg string) {
+	r.lastErr.Store(&msg)
+	r.lastErrAt.Store(time.Now().UnixNano())
+	r.wake()
+}
+
+func (r *ruleTraffic) wake() {
+	if r.poke != nil {
+		r.poke()
+	}
 }
 
 // ruleKey identifies what a listener is bound to and what it does, so that
@@ -67,22 +121,7 @@ type tcpForwarder struct {
 	// upstream is read per connection and swapped by setUpstream.
 	upstream atomic.Pointer[string]
 	idle     time.Duration
-	conns    atomic.Int64
-	active   atomic.Int32
-	// bytesIn and bytesOut are the bytes the rule moved, accumulated by
-	// every pipe it served. They live on the forwarder so a retarget —
-	// which keeps the listener — keeps the rule's totals, like conns.
-	bytesIn  atomic.Int64
-	bytesOut atomic.Int64
-	// lastClose, lastErrAt and lastErr say when the rule's latest pipe
-	// ended and, when the upstream could not be reached at all, why —
-	// unix nanoseconds, zero until the first one.
-	lastClose atomic.Int64
-	lastErrAt atomic.Int64
-	lastErr   atomic.Pointer[string]
-	// poke wakes whoever watches the rule's counters, nil when nobody
-	// does. It is called from the serving goroutines and never blocks.
-	poke    func()
+	ruleTraffic
 	closing atomic.Bool
 	wg      sync.WaitGroup
 	// access logs each connection, as nginx's stream access_log does.
@@ -104,7 +143,7 @@ func newTCPForwarder(listenAddr, upstream string, idle time.Duration, access *ac
 	if err != nil {
 		return nil, err
 	}
-	f := &tcpForwarder{ln: ln, idle: idle, access: access, poke: poke, live: map[*tcpPipe]struct{}{}}
+	f := &tcpForwarder{ln: ln, idle: idle, access: access, ruleTraffic: ruleTraffic{poke: poke}, live: map[*tcpPipe]struct{}{}}
 	f.whitelist.Store(&whitelist)
 	f.upstream.Store(&upstream)
 	f.wg.Add(1)
@@ -121,22 +160,6 @@ func (f *tcpForwarder) setUpstream(upstream string) { f.upstream.Store(&upstream
 func (f *tcpForwarder) setWhitelist(list []*net.IPNet) { f.whitelist.Store(&list) }
 
 func (f *tcpForwarder) target() string { return *f.upstream.Load() }
-
-func (f *tcpForwarder) key() ruleKey {
-	return ruleKey{proto: model.TCP, listen: f.ln.Addr().String(), upstream: f.target()}
-}
-
-func (f *tcpForwarder) stats(string) ruleStats {
-	return ruleStats{
-		connections: f.conns.Load(),
-		active:      int(f.active.Load()),
-		bytesIn:     f.bytesIn.Load(),
-		bytesOut:    f.bytesOut.Load(),
-		lastCloseAt: time.Unix(0, f.lastClose.Load()),
-		lastErrAt:   time.Unix(0, f.lastErrAt.Load()),
-		lastErr:     ptrValue(f.lastErr.Load()),
-	}
-}
 
 func (f *tcpForwarder) serve() {
 	defer f.wg.Done()
@@ -166,7 +189,7 @@ func (f *tcpForwarder) serve() {
 			continue
 		}
 		p := &tcpPipe{client: client, upstream: f.target(), idle: f.idle,
-			in: &f.bytesIn, out: &f.bytesOut}
+			in: &f.in, out: &f.out}
 		f.mu.Lock()
 		if f.closing.Load() {
 			f.mu.Unlock()
@@ -207,13 +230,6 @@ func (f *tcpForwarder) pipeDone(dialErr error) {
 	}
 	f.lastClose.Store(now)
 	f.wake()
-}
-
-// wake pokes the watcher when there is one.
-func (f *tcpForwarder) wake() {
-	if f.poke != nil {
-		f.poke()
-	}
 }
 
 func (f *tcpForwarder) Close() error {

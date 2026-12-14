@@ -101,20 +101,9 @@ func hexOf(c ui.Color) string { return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.
 func TestPropDialogPaintsOneSurfaceInsideTheWindow(t *testing.T) {
 	a := formApp(t)
 	a.Tpl = builtinTemplates(t)
-	seen := map[string]int{}
-	capped, dark := 0, 0
-
-	rapid.Check(t, func(t *rapid.T) {
-		kind := rapid.IntRange(0, len(dialogNames)-1).Draw(t, "kind")
-		width := rapid.IntRange(960, 2560).Draw(t, "width")
-		height := rapid.IntRange(640, 1600).Draw(t, "height")
-		isDark := rapid.Bool().Draw(t, "dark")
-		fx := dialogFixture{
-			values: formValuesGen().Draw(t, "values"),
-			text:   rapid.StringN(1, 8, 200).Draw(t, "text"),
-			lines:  rapid.IntRange(1, 400).Draw(t, "lines"),
-			count:  rapid.IntRange(0, 50).Draw(t, "count"),
-		}
+	capped := false
+	check := func(t rapid.TB, kind, width, height int, isDark bool, fx dialogFixture) {
+		t.Helper()
 		where := fmt.Sprintf("%dx%d %s dark=%v", width, height, dialogNames[kind], isDark)
 
 		tt := ui.NewTester(NewView(a), width, height)
@@ -124,6 +113,7 @@ func TestPropDialogPaintsOneSurfaceInsideTheWindow(t *testing.T) {
 		if err := openDialog(a, kind, fx); err != nil {
 			t.Fatalf("%s: %v", where, err)
 		}
+		defer closeDialog(a, kind)
 		tt.Frame()
 
 		dialogs := 0
@@ -134,19 +124,13 @@ func TestPropDialogPaintsOneSurfaceInsideTheWindow(t *testing.T) {
 		}
 		info, ok := tt.AccessByRole(ui.RoleDialog, "")
 		if !ok || dialogs != 1 {
-			closeDialog(a, kind)
 			t.Fatalf("%s: %d dialogs on screen (found=%v), want exactly one", where, dialogs, ok)
 		}
 		r := info.Bounds
-		seen[dialogNames[kind]]++
 		if r.W >= float32(width)-2*dialogMargin-1 || r.H >= float32(height)-2*dialogMargin-1 {
-			capped++
-		}
-		if isDark {
-			dark++
+			capped = true
 		}
 		if r.X < dialogMargin-0.5 || r.Y < dialogMargin-0.5 || r.X+r.W > float32(width)-dialogMargin+0.5 || r.Y+r.H > float32(height)-dialogMargin+0.5 {
-			closeDialog(a, kind)
 			t.Fatalf("%s: the dialog %v leaves the %vpx margin the window keeps", where, r, dialogMargin)
 		}
 
@@ -161,7 +145,6 @@ func TestPropDialogPaintsOneSurfaceInsideTheWindow(t *testing.T) {
 			}
 		}
 		if edge < 0 || !nearPixel(img.RGBAAt(cx, edge+1), tk.Surface) || !nearPixel(img.RGBAAt(cx, edge+8), tk.Surface) {
-			closeDialog(a, kind)
 			y := int(r.Y)
 			t.Fatalf("%s: the dialog's top edge at (%d, %d..%d) runs %s %s %s, not the border %s over one surface %s",
 				where, cx, y, y+2, hex(img.RGBAAt(cx, y)), hex(img.RGBAAt(cx, y+1)), hex(img.RGBAAt(cx, y+2)), hexOf(tk.Border), hexOf(tk.Surface))
@@ -193,27 +176,30 @@ func TestPropDialogPaintsOneSurfaceInsideTheWindow(t *testing.T) {
 				}
 			}
 			if bad {
-				closeDialog(a, kind)
 				i := y*stride + x*4
 				t.Fatalf("%s: the dialog paints at (%d, %d), outside its surface %v: #%02X%02X%02X over the page's #%02X%02X%02X",
 					where, x, y, r, pix[i], pix[i+1], pix[i+2], base[i], base[i+1], base[i+2])
 			}
 		}
-		closeDialog(a, kind)
-	})
-
-	total := 0
-	for _, name := range dialogNames {
-		if seen[name] == 0 {
-			t.Fatalf("%s never opened", name)
-		}
-		total += seen[name]
 	}
-	if capped == 0 {
+	// 先覆盖每种弹窗、深色主题和小窗口边距，再让 rapid 探索其他组合。
+	for kind := range dialogNames {
+		check(t, kind, 960, 640, true, dialogFixture{text: "检查", lines: 400, count: 50})
+	}
+	if !capped {
 		t.Fatal("no dialog ever reached the margin cap")
 	}
-	if dark == 0 {
-		t.Fatal("the dark appearance was never drawn")
-	}
-	t.Logf("checked %d dialogs %v, %d at the margin cap, %d dark", total, seen, capped, dark)
+	rapid.Check(t, func(t *rapid.T) {
+		kind := rapid.IntRange(0, len(dialogNames)-1).Draw(t, "kind")
+		width := rapid.IntRange(960, 2560).Draw(t, "width")
+		height := rapid.IntRange(640, 1600).Draw(t, "height")
+		isDark := rapid.Bool().Draw(t, "dark")
+		fx := dialogFixture{
+			values: formValuesGen().Draw(t, "values"),
+			text:   rapid.StringN(1, 8, 200).Draw(t, "text"),
+			lines:  rapid.IntRange(1, 400).Draw(t, "lines"),
+			count:  rapid.IntRange(0, 50).Draw(t, "count"),
+		}
+		check(t, kind, width, height, isDark, fx)
+	})
 }

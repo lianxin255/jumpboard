@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/lianxin255/jumpboard/internal/nginx"
 )
 
-// 历史总量保持在裁剪阈值以内；回滚要留下被替换的配置，旧历史也要保留。
+// 回滚和应用各创建一份快照，其余空间保留原历史的最新前缀。
 func TestPropRollbackKeepsTheConfigurationItReplaces(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		a := propApp(t)
@@ -29,12 +30,12 @@ func TestPropRollbackKeepsTheConfigurationItReplaces(t *testing.T) {
 		}
 		// 回到空规则，不绑定端口；回滚前的配置只导出，不启动监听。
 		empty := nginx.Generate(nil, nginx.GenOptions{})
-		for i, n := 0, rapid.IntRange(1, 8).Draw(t, "history"); i < n; i++ {
+		for i, n := 0, rapid.OneOf(rapid.IntRange(1, 8), rapid.IntRange(47, 52)).Draw(t, "history"); i < n; i++ {
 			if err := a.Store.AddSnapshot(fmt.Sprintf("# history-%d\n%s", i, empty), "manual"); err != nil {
 				t.Fatal(err)
 			}
 		}
-		before, err := a.Store.ListSnapshots(50)
+		before, err := a.Store.ListSnapshots(-1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,18 +43,16 @@ func TestPropRollbackKeepsTheConfigurationItReplaces(t *testing.T) {
 		if err := a.RollbackSnapshot(target); err != nil {
 			t.Fatalf("回滚：%v", err)
 		}
-		after, err := a.Store.ListSnapshots(50)
+		after, err := a.Store.ListSnapshots(-1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		byID := make(map[string]model.Snapshot, len(after))
-		for _, sn := range after {
-			byID[sn.ID] = sn
+		wantOld := before[:min(len(before), 48)]
+		if len(after) != 2+len(wantOld) || after[0].Reason != "apply" || after[1].Reason != "rollback" {
+			t.Fatalf("历史 %d → %d，期望前两份为 apply、rollback，总数 %d", len(before), len(after), 2+len(wantOld))
 		}
-		for _, sn := range before {
-			if got, ok := byID[sn.ID]; !ok || got != sn {
-				t.Fatalf("回滚丢失或改变旧快照 %s：got=%+v want=%+v", sn.ID, got, sn)
-			}
+		if !slices.Equal(after[2:], wantOld) {
+			t.Fatalf("回滚后保留的 %d 份旧快照与原历史的最新前缀不符", len(wantOld))
 		}
 		withoutTimestamp := func(conf string) string {
 			lines := strings.Split(conf, "\n")
@@ -64,14 +63,8 @@ func TestPropRollbackKeepsTheConfigurationItReplaces(t *testing.T) {
 			}
 			return strings.Join(lines, "\n")
 		}
-		kept := 0
-		for _, sn := range after {
-			if sn.Reason == "rollback" && withoutTimestamp(sn.Content) == withoutTimestamp(previous) {
-				kept++
-			}
-		}
-		if kept != 1 {
-			t.Fatalf("回滚前配置应恰有一条 rollback 快照，得到 %d 条（历史 %d → %d）", kept, len(before), len(after))
+		if withoutTimestamp(after[1].Content) != withoutTimestamp(previous) {
+			t.Fatal("rollback 快照与回滚前的配置不符")
 		}
 		mappings, err := a.Store.ListMappings(a.ActiveWorkspace())
 		if err != nil || len(mappings) != 0 {

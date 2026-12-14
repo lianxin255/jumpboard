@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -82,6 +83,26 @@ func withToolExecuter(f toolExecuter) func() {
 	prev := defaultToolExecuter
 	defaultToolExecuter = f
 	return func() { defaultToolExecuter = prev }
+}
+
+// portFree reports whether the port can be bound on all interfaces.
+func portFree(port int) bool {
+	l, err := net.Listen("tcp", ":"+itoa(port))
+	if err != nil {
+		return false
+	}
+	l.Close()
+	return true
+}
+
+// portFreeUDP reports whether the UDP port can be bound on all interfaces.
+func portFreeUDP(port int) bool {
+	c, err := net.ListenPacket("udp", ":"+itoa(port))
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 // bindable reports whether a protocol's listeners can take the port right

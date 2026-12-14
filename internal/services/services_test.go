@@ -168,64 +168,58 @@ func TestTemplatesCRUD(t *testing.T) {
 
 func TestHealthCheckerRunOnce(t *testing.T) {
 	s := testStore(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	upPort := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-
 	live, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer live.Close()
-	livePort := live.Addr().(*net.TCPAddr).Port
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports := []int{dead.Addr().(*net.TCPAddr).Port, live.Addr().(*net.TCPAddr).Port}
+	dead.Close()
 
-	if _, err := s.CreateMapping(store.DefaultWorkspaceID, model.Mapping{
-		Name: "up", Protocol: model.TCP, Enabled: true, ListenPort: 9000,
-		UpstreamHost: "127.0.0.1", UpstreamPort: livePort,
-		HealthCheckEnabled: true, HealthStatus: model.HealthUnknown,
-	}); err != nil {
-		t.Fatal(err)
+	want := make(map[string]model.HealthStatus)
+	for _, enabled := range []bool{false, true} {
+		for _, checked := range []bool{false, true} {
+			for i, port := range ports {
+				m, err := s.CreateMapping(store.DefaultWorkspaceID, model.Mapping{
+					Protocol: model.TCP, Enabled: enabled, HealthCheckEnabled: checked,
+					UpstreamHost: "127.0.0.1", UpstreamPort: port,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want[m.ID] = model.HealthUnknown
+				if enabled && checked {
+					want[m.ID] = []model.HealthStatus{model.HealthUnhealthy, model.HealthHealthy}[i]
+				}
+			}
+		}
 	}
-	if _, err := s.CreateMapping(store.DefaultWorkspaceID, model.Mapping{
-		Name: "down", Protocol: model.TCP, Enabled: true, ListenPort: 9001,
-		UpstreamHost: "127.0.0.1", UpstreamPort: upPort,
-		HealthCheckEnabled: true, HealthStatus: model.HealthUnknown,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// A mapping with checks off is left alone.
-	if _, err := s.CreateMapping(store.DefaultWorkspaceID, model.Mapping{
-		Name: "off", Protocol: model.TCP, Enabled: true, ListenPort: 9002,
-		UpstreamHost: "127.0.0.1", UpstreamPort: 1,
-		HealthCheckEnabled: false, HealthStatus: model.HealthUnknown,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	c := NewChecker(s)
-	changed := c.RunOnce()
-	if len(changed) != 2 {
-		t.Fatalf("want 2 changed, got %d", len(changed))
+	changes := c.RunOnce()
+	if len(changes) != 2 {
+		t.Fatalf("expected two transitions, got %+v", changes)
 	}
-	list, _ := s.ListMappings(store.DefaultWorkspaceID)
-	status := map[string]model.HealthStatus{}
-	for _, m := range list {
-		status[m.Name] = m.HealthStatus
+	seen := map[string]bool{}
+	for _, change := range changes {
+		id := change.Mapping.ID
+		if seen[id] || change.From != model.HealthUnknown || change.To == change.From || change.To != want[id] {
+			t.Fatalf("unexpected transition: %+v", change)
+		}
+		seen[id] = true
 	}
-	if status["up"] != model.HealthHealthy {
-		t.Errorf("up should be healthy: %s", status["up"])
+	rows, err := s.ListMappings(store.DefaultWorkspaceID)
+	if err != nil || len(rows) != len(want) {
+		t.Fatalf("read %d of %d rules: %v", len(rows), len(want), err)
 	}
-	if status["down"] != model.HealthUnhealthy {
-		t.Errorf("down should be unhealthy: %s", status["down"])
+	for _, m := range rows {
+		if m.HealthStatus != want[m.ID] || (m.LastCheckedAt != 0) != (m.Enabled && m.HealthCheckEnabled) {
+			t.Errorf("enabled=%t checks=%t: status=%s timestamp=%d", m.Enabled, m.HealthCheckEnabled, m.HealthStatus, m.LastCheckedAt)
+		}
 	}
-	if status["off"] != model.HealthUnknown {
-		t.Errorf("a mapping with checks off should be untouched: %s", status["off"])
-	}
-
-	// A second pass finds nothing changed.
 	if again := c.RunOnce(); len(again) != 0 {
 		t.Errorf("second pass changed %d", len(again))
 	}

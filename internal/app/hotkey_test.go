@@ -4,7 +4,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/lianxin255/jumpboard/internal/paths"
 	"github.com/lianxin255/jumpboard/internal/store"
 )
 
@@ -13,17 +12,7 @@ import (
 // which is also what the settings card runs against in the e2e tests.
 func hotkeyApp(t *testing.T) *App {
 	t.Helper()
-	t.Setenv("JUMPBOARD_DATA_ROOT", t.TempDir())
-	t.Setenv("JUMPBOARD_NO_KEYCHAIN", "1")
-	p, err := paths.Resolve()
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := New(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
+	a := newTestApp(t)
 	ApplyHotkey = nil
 	t.Cleanup(func() { ApplyHotkey = nil })
 	return a

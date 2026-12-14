@@ -209,6 +209,7 @@ func TestMappingTrafficLifecycle(t *testing.T) {
 	if err := tt.Click("应用配置"); err != nil {
 		t.Fatal(err)
 	}
+	waitIdle(t, tt, a, "the apply to finish")
 	waitPort(t, listen, true)
 	if got := waitBody(t, listen, "upstream-A"); got != "upstream-A" {
 		t.Fatalf("traffic should hit upstream A, got %q", got)
@@ -227,6 +228,7 @@ func TestMappingTrafficLifecycle(t *testing.T) {
 	if err := tt.Click("应用配置"); err != nil {
 		t.Fatal(err)
 	}
+	waitIdle(t, tt, a, "the apply to finish")
 	if got := waitBody(t, listen, "upstream-B"); got != "upstream-B" {
 		t.Fatalf("traffic should switch to upstream B, got %q", got)
 	}
@@ -381,6 +383,7 @@ func TestWhitelistBlocksTraffic(t *testing.T) {
 	if err := tt.Click("应用配置"); err != nil {
 		t.Fatal(err)
 	}
+	waitIdle(t, tt, a, "the apply to finish")
 	waitPort(t, listen, true)
 	if got := waitStatus(t, listen, http.StatusForbidden); got != http.StatusForbidden {
 		t.Fatalf("an address outside the list should get 403, got %d", got)

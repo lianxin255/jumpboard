@@ -9,8 +9,25 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite" // the pure-Go driver: no cgo, cross-compiles everywhere
+	"modernc.org/sqlite" // the pure-Go driver: no cgo, cross-compiles everywhere
 )
+
+// collectStrings reads a single text column in result order.
+func collectStrings(rows *sql.Rows, err error) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var values []string
+	var value string
+	for rows.Next() {
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
+}
 
 // Store is the app's database.
 type Store struct {
@@ -18,29 +35,42 @@ type Store struct {
 	// writeMu serializes writes: the driver is used with one connection,
 	// and SQLite allows one writer anyway.
 	writeMu sync.Mutex
+	// stamp counts, for each set of rows the app copies, the statements
+	// that could have changed it, whichever part of the app issued them. A
+	// frame cache compares two readings of it instead of asking SQLite
+	// whether its data is still current.
+	stamp stampCounts
 }
 
 // Open opens or creates the database at path and runs the migrations.
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	connector, err := sqlite.NewConnector(path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
+	s := &Store{}
+	s.db = sql.OpenDB(writeCounting(connector, &s.stamp))
 	// One connection keeps the pragmas above on every statement and
 	// avoids SQLITE_BUSY between the pool's connections.
-	db.SetMaxOpenConns(1)
-	db.SetConnMaxLifetime(0)
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
-		db.Close()
+	s.db.SetMaxOpenConns(1)
+	s.db.SetConnMaxLifetime(0)
+	if _, err := s.db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		s.db.Close()
 		return nil, fmt.Errorf("enabling WAL: %w", err)
 	}
-	s := &Store{db: db}
 	if err := s.migrate(); err != nil {
-		db.Close()
+		s.db.Close()
 		return nil, err
 	}
 	return s, nil
 }
+
+// RuleEpoch reports how many statements that could change a rule row this
+// pool has attempted. Clients that keep a copy of query results compare two
+// readings of it to learn whether the copy may still be served. The app is
+// the only writer of its database while it runs, which is what the counter
+// stands on: a commit made by another process is not reported here.
+func (s *Store) RuleEpoch() uint64 { return s.stamp.rules.Load() }
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
@@ -56,10 +86,15 @@ func (s *Store) migrate() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	if _, err := s.db.Exec(schema); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("starting schema migration: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(schema); err != nil {
 		return fmt.Errorf("creating the schema: %w", err)
 	}
-	cols, err := s.tableColumns("mappings")
+	cols, err := queryTableColumns(tx, "mappings")
 	if err != nil {
 		return err
 	}
@@ -75,15 +110,23 @@ func (s *Store) migrate() error {
 		if cols[c.name] {
 			continue
 		}
-		if _, err := s.db.Exec(c.ddl); err != nil {
+		if _, err := tx.Exec(c.ddl); err != nil {
 			return fmt.Errorf("adding mappings.%s: %w", c.name, err)
 		}
 	}
 	// The workspace index comes after the column it covers: on a database
 	// from before workspaces, the ALTER above has only just added it, and
 	// an index in the schema above would run first and fail.
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_mappings_workspace ON mappings(workspace_id)`); err != nil {
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_mappings_workspace ON mappings(workspace_id)`); err != nil {
 		return fmt.Errorf("indexing mappings.workspace_id: %w", err)
+	}
+	// Only enabled rules that have a check occupy this index, so a scene
+	// without one is told so by one lookup however many rules it holds.
+	// It follows the column additions for the same reason as the index
+	// above: a database from before workspaces has no workspace_id yet.
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_mappings_health_workspace ON mappings(workspace_id)
+		WHERE enabled = 1 AND health_check_enabled IS NOT 0`); err != nil {
+		return fmt.Errorf("indexing mappings for health checks: %w", err)
 	}
 	// app_settings gained no schema of its own; the rows are defaults.
 	// Conversation history and pending drafts belong to their scenes: they
@@ -117,7 +160,7 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_ai_chat_sessions_workspace ON ai_chat_sessions(workspace_id, updated_at, id)`,
 	} {
-		if _, err := s.db.Exec(ddl); err != nil {
+		if _, err := tx.Exec(ddl); err != nil {
 			return fmt.Errorf("creating AI chat schema: %w", err)
 		}
 	}
@@ -142,7 +185,7 @@ func (s *Store) migrate() error {
 			{"state", `ALTER TABLE ai_chat_drafts ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'`},
 		}},
 	} {
-		cols, err := s.tableColumns(table.name)
+		cols, err := queryTableColumns(tx, table.name)
 		if err != nil {
 			return err
 		}
@@ -150,17 +193,28 @@ func (s *Store) migrate() error {
 			if cols[c.name] {
 				continue
 			}
-			if _, err := s.db.Exec(c.ddl); err != nil {
+			if _, err := tx.Exec(c.ddl); err != nil {
 				return fmt.Errorf("adding %s.%s: %w", table.name, c.name, err)
 			}
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing schema migration: %w", err)
 	}
 	return nil
 }
 
 // tableColumns returns the columns of a table, by name.
 func (s *Store) tableColumns(table string) (map[string]bool, error) {
-	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	return queryTableColumns(s.db, table)
+}
+
+// queryTableColumns reads a table's columns through db so the migration can
+// see schema changes made earlier in its transaction.
+func queryTableColumns(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, table string) (map[string]bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
 		return nil, err
 	}

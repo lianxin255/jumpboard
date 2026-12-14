@@ -94,24 +94,6 @@ type Spec struct {
 	IdleTimeout time.Duration
 }
 
-// Engine runs a set of rules.
-type Engine interface {
-	// Apply replaces the running rules with spec.
-	//
-	// It is transactional: when a port cannot be opened, the rules that
-	// were running stay running and the returned error says which port
-	// failed and why.
-	Apply(spec Spec) (Result, error)
-	// Stop closes every listener.
-	Stop() error
-	// Status reports the state.
-	Status() Status
-	// Rules reports what each rule of the last applied spec is doing.
-	Rules() []RuleStatus
-	// Mode names the engine, for the window.
-	Mode() string
-}
-
 // ErrBind is returned when a port cannot be opened.
 type ErrBind struct {
 	Port  int

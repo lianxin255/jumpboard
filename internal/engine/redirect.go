@@ -23,19 +23,17 @@ const redirectProto model.Protocol = "redirect"
 // redirectForwarder answers plain HTTP with a redirect to HTTPS.
 type redirectForwarder struct {
 	srv     *http.Server
-	ln      net.Listener
-	port    int
 	conns   atomic.Int64
 	active  atomic.Int32
 	closing atomic.Bool
 }
 
-func (f *redirectForwarder) key() ruleKey {
-	return ruleKey{proto: redirectProto, listen: listenAddr(f.port)}
-}
-
 func (f *redirectForwarder) stats(string) ruleStats {
-	return ruleStats{connections: f.conns.Load(), active: int(f.active.Load())}
+	activeCount, connections := connectionSnapshot(
+		func() int { return int(f.active.Load()) },
+		func() int64 { return f.conns.Load() },
+	)
+	return ruleStats{active: activeCount, connections: connections}
 }
 
 func (f *redirectForwarder) Close() error {
@@ -53,7 +51,7 @@ func newRedirectForwarder(port int, whitelist []*net.IPNet, access *accessLog) (
 	if err != nil {
 		return nil, err
 	}
-	f := &redirectForwarder{ln: ln, port: port}
+	f := &redirectForwarder{}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusMovedPermanently}
 		if !allowed(whitelist, r.RemoteAddr) {

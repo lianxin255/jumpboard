@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -117,7 +118,7 @@ func (v *View) pendingBar(c *ui.Context, t Tokens) {
 				dot.Jump("pending-beat", 0)
 				v.pendingDotStarted = true
 			}
-			beat := dot.AnimateTo("pending-beat", 1, MotionEnter)
+			beat := dot.AnimateTo("pending-beat", 1, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 			// One beat: swell and settle, never a repeating breath.
 			scale := 1 + 0.30*float32(math.Sin(float64(beat)*math.Pi))
 			dot.Scale(scale, scale)

@@ -13,10 +13,7 @@ import (
 // summary of the table, which the input's tooltip says out loud.
 func (v *View) aiFilterBar(c *ui.Context, t Tokens) {
 	a := v.App
-	if !a.AIReady() {
-		return
-	}
-	busy, _, _, _, _ := a.AIFilterState()
+	busy, _, _, _, _, _ := a.aiFilter()
 	if ui.TextInput(c, &v.aiFilterPrompt).
 		Placeholder("用一句话筛选，如：8080 且未启用").
 		Width(230).
@@ -47,7 +44,7 @@ func (v *View) aiFilterBar(c *ui.Context, t Tokens) {
 // know.
 func (v *View) aiFilterResult(c *ui.Context, t Tokens) {
 	a := v.App
-	busy, errText, query, rationale, ids := a.AIFilterState()
+	busy, errText, query, rationale, ids, _ := a.aiFilter()
 	if busy || (errText == "" && query == "") {
 		return
 	}
@@ -86,7 +83,7 @@ func (v *View) aiFilterResult(c *ui.Context, t Tokens) {
 func (v *View) runAIFilter() {
 	a := v.App
 	prompt := strings.TrimSpace(v.aiFilterPrompt)
-	busy, _, _, _, _ := a.AIFilterState()
+	busy, _, _, _, _, _ := a.aiFilter()
 	if prompt == "" || busy {
 		return
 	}

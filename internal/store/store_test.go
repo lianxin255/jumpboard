@@ -2,7 +2,9 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,42 +155,27 @@ func TestSnapshotsSameMillisecondStayNewestFirst(t *testing.T) {
 	nowMillis = func() int64 { return frozen }
 	t.Cleanup(func() { nowMillis = prev })
 
-	for _, content := range []string{"v1", "v2", "v3"} {
+	var newest []model.Snapshot
+	for _, content := range []string{"v1", "conf", "conf", "v2", "conf"} {
 		if err := s.AddSnapshot(content, "reload"); err != nil {
 			t.Fatal(err)
 		}
-	}
-	list, err := s.ListSnapshots(10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, sn := range list {
-		got = append(got, sn.Content)
-	}
-	want := []string{"v3", "v2", "v1"}
-	if len(got) != len(want) {
-		t.Fatalf("list = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("same-millisecond order = %v, want newest first %v", got, want)
+		sn := model.Snapshot{Content: content, Reason: "reload", CreatedAt: frozen}
+		if err := s.db.QueryRow("SELECT id FROM config_snapshots WHERE rowid = last_insert_rowid()").Scan(&sn.ID); err != nil {
+			t.Fatal(err)
 		}
+		newest = append(newest, sn)
 	}
-
-	if err := s.TrimSnapshots(2); err != nil {
-		t.Fatal(err)
-	}
-	kept, err := s.ListSnapshots(10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(kept) != 2 || kept[0].Content != "v3" || kept[1].Content != "v2" {
-		var contents []string
-		for _, sn := range kept {
-			contents = append(contents, sn.Content)
+	slices.Reverse(newest)
+	for _, keep := range []int{6, 5, 4, 3, 2, 2, 1, 0} {
+		if err := s.TrimSnapshots(keep); err != nil {
+			t.Fatal(err)
 		}
-		t.Fatalf("trim kept %v, want newest [v3 v2]", contents)
+		newest = newest[:min(keep, len(newest))]
+		got, err := s.ListSnapshots(-1)
+		if err != nil || !slices.Equal(got, newest) {
+			t.Fatalf("保留 %d 条后得到 %+v，期望 %+v，读取错误 %v", keep, got, newest, err)
+		}
 	}
 }
 
@@ -392,5 +379,89 @@ func TestMigrationsUpgradePreWorkspacesDatabase(t *testing.T) {
 	if err := s.db.QueryRow(
 		`SELECT name FROM mappings WHERE workspace_id = ?`, DefaultWorkspaceID).Scan(new(string)); err != nil {
 		t.Errorf("querying by workspace_id after migration: %v", err)
+	}
+}
+
+// TestMigrationsRollBackWhenAStatementFails makes the migration fail
+// after its schema has already created tables. The old database holds a
+// view named config_snapshots: the mappings table and its index are
+// created, then CREATE INDEX on that view fails. Everything the
+// transaction created before that point has to disappear with the
+// rollback.
+func TestMigrationsRollBackWhenAStatementFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(ddlFromSchema(t, "hosts")); err != nil {
+		t.Fatalf("building the legacy schema: %v", err)
+	}
+	if _, err := legacy.Exec(`CREATE VIEW config_snapshots AS SELECT 'i' AS id, 'h' AS host_id, 'c' AS content, 'r' AS reason, 1 AS created_at`); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path)
+	if err == nil {
+		s.Close()
+		t.Fatal("opening a database whose migration must fail succeeded")
+	}
+	if !strings.Contains(err.Error(), "creating the schema") || !strings.Contains(err.Error(), "views may not be indexed") {
+		t.Fatalf("the migration failed somewhere other than the expected statement: %v", err)
+	}
+
+	// The mappings table and its index were created inside the failed
+	// transaction and must be gone; the view is exactly what the old
+	// database held.
+	after, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer after.Close()
+	for _, object := range []string{"mappings", "idx_mappings_host", "app_settings", "workspaces", "ai_chat_turns", "ai_chat_drafts", "ai_chat_sessions"} {
+		var name string
+		err := after.QueryRow(`SELECT name FROM sqlite_master WHERE name = ?`, object).Scan(&name)
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("%s survived the rolled-back migration (err=%v)", object, err)
+		}
+	}
+	var columns int
+	if err := after.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('config_snapshots')`).Scan(&columns); err != nil {
+		t.Fatal(err)
+	}
+	if columns != 5 {
+		t.Errorf("config_snapshots has %d columns after the rolled-back migration, want the view's 5", columns)
+	}
+
+	// With the obstacle gone, the same database migrates on the next open.
+	if err := after.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixed.Exec(`DROP VIEW config_snapshots`); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatalf("opening the database again after the failed migration: %v", err)
+	}
+	defer s.Close()
+	cols, err := s.tableColumns("mappings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"id", "proxy_mode", "workspace_id"} {
+		if !cols[name] {
+			t.Errorf("mappings.%s missing after the retry", name)
+		}
 	}
 }

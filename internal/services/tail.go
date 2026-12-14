@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // tailChunk is how much of a file is read at a time, from the end.
@@ -38,32 +39,27 @@ func TailFile(path string, n int) ([]string, error) {
 		return nil, nil
 	}
 
-	var (
-		data     []byte
-		offset   = size
-		newlines int
-	)
-	for offset > 0 && newlines <= n {
-		readSize := int64(tailChunk)
-		if offset < readSize {
-			readSize = offset
-		}
-		offset -= readSize
-		buf := make([]byte, readSize)
-		if _, err := f.ReadAt(buf, offset); err != nil {
+	// A geometric sequence of reads bounds total IO and copying by a
+	// constant multiple of the final window, even for a single long line.
+	for width := min(size, int64(tailChunk)); ; width += min(width, size-width) {
+		data := make([]byte, width)
+		if _, err := f.ReadAt(data, size-width); err != nil {
 			return nil, err
 		}
-		data = append(buf, data...)
-		newlines = bytes.Count(data, []byte{'\n'})
-	}
+		if width < size && bytes.Count(data, []byte{'\n'}) <= n {
+			continue // the first line of this window may be incomplete
+		}
 
-	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
+		content, terminated := strings.CutSuffix(string(data), "\n")
+		lines := strings.Split(content, "\n")
+		if len(lines) > n {
+			lines = lines[len(lines)-n:]
+		}
+		for i := range lines {
+			if i < len(lines)-1 || terminated {
+				lines[i] = strings.TrimSuffix(lines[i], "\r")
+			}
+		}
+		return lines, nil
 	}
-	out := make([]string, len(lines))
-	for i, l := range lines {
-		out[i] = string(l)
-	}
-	return out, nil
 }

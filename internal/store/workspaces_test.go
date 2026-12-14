@@ -65,6 +65,40 @@ func TestWorkspacesScoped(t *testing.T) {
 	}
 }
 
+// An unreadable enabled row suppresses a whole health pass in its scene.
+// The checker must still be able to probe a healthy scene in the same database.
+func TestHealthPassWithMalformedSibling(t *testing.T) {
+	s := open(t)
+	other, err := s.CreateWorkspace("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ws := range []string{DefaultWorkspaceID, other.ID} {
+		if _, err := s.CreateMapping(ws, model.Mapping{Protocol: model.TCP, Enabled: true, HealthCheckEnabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bad, err := s.CreateMapping(DefaultWorkspaceID, model.Mapping{Protocol: model.TCP, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE mappings SET health_check_interval_sec='invalid' WHERE id=?`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		if err := s.SetMappingEnabled(bad.ID, enabled); err != nil {
+			t.Fatal(err)
+		}
+		for _, ws := range []string{DefaultWorkspaceID, other.ID} {
+			rows, err := s.ListHealthCheckMappings(ws)
+			wantError := enabled && ws == DefaultWorkspaceID
+			if (err != nil) != wantError || (wantError && len(rows) != 0) || (!wantError && len(rows) != 1) {
+				t.Fatalf("scene=%q malformed row enabled=%t: rows=%d err=%v", ws, enabled, len(rows), err)
+			}
+		}
+	}
+}
+
 // TestWorkspacesActiveTracksSetting pins that writing the active scene is
 // the whole switch at the store's level, and that a stale pointer heals
 // itself on the next read.

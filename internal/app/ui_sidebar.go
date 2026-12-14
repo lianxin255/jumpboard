@@ -13,7 +13,9 @@ import (
 // tests click: 映射, 日志, 历史, 终端, AI 对话, 设置.
 func (v *View) sidebar(c *ui.Context, t Tokens) {
 	a := v.App
-	mappings, _, _, _, engine, _, busy, _ := a.Snapshot()
+	a.mu.Lock()
+	total, engine, busy := len(a.mappings), a.engine, a.busy
+	a.mu.Unlock()
 	page := int(a.Page())
 	bar := c.TitleBar()
 
@@ -71,7 +73,7 @@ func (v *View) sidebar(c *ui.Context, t Tokens) {
 			items []navItem
 		}{
 			{"工作区", []navItem{
-				{"映射", icons.Relay, strconv.Itoa(len(mappings))},
+				{"映射", icons.Relay, strconv.Itoa(total)},
 				{"日志", icons.Logs, ""},
 				{"历史", icons.History, ""},
 			}},

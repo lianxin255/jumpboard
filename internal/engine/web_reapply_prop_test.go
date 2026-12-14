@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"bytes"
+	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -68,102 +71,103 @@ func propWebGet(t *rapid.T, client *http.Client, url, host string) (body string,
 // TestPropUnchangedWebPortKeepsServing: 表里别处改动时，配置没变的 web
 // 端口既不重启，也不丢已经建立的连接。
 func TestPropUnchangedWebPortKeepsServing(t *testing.T) {
+	cert, key := testCert(t)
 	rapid.Check(t, func(t *rapid.T) {
 		up := propHTTPUpstream(t, "A")
 		// A port can serve several web rules, told apart by server_name.
 		n := rapid.IntRange(1, 2).Draw(t, "routes")
 		names := []string{"a.example.com", "b.example.com"}[:n]
 
-		listen := propFreeTCPPort(t)
-		first := make([]model.Mapping, 0, n)
-		for i, name := range names {
-			first = append(first, propWebRule(itoa(i), listen, up, name))
-		}
-
-		e := NewLocal()
-		t.Cleanup(func() { _ = e.Stop() })
-		if _, err := e.Apply(Spec{Mappings: first}); err != nil {
-			return // the port slipped away between the probe and the bind
-		}
-
-		transport := &http.Transport{Proxy: nil}
-		t.Cleanup(transport.CloseIdleConnections)
-		client := &http.Client{Transport: transport}
-		url := "http://127.0.0.1:" + itoa(listen) + "/"
-
-		// One request leaves a connection idle in the pool.
-		if body, _ := propWebGet(t, client, url, names[0]); body != "A" {
-			t.Fatalf("setup: the port answered %q, want A", body)
-		}
-
-		// The edit is somewhere else in the table: a new TCP rule, another
-		// port. The web port's own configuration is untouched.
-		second := append(append([]model.Mapping{}, first...),
-			propRule("tcp", propFreeTCPPort(t), propMarker(t, "T")))
-		res, err := e.Apply(Spec{Mappings: second})
-		if err != nil {
-			return // the new port slipped away; not this property's failure
-		}
-
-		addr := listenAddr(listen)
-		for _, started := range res.Started {
-			if started == addr {
-				t.Fatalf("the web port %s was restarted by an edit that did not touch it: %+v", addr, res)
+		proto := rapid.SampledFrom([]model.Protocol{model.HTTP, model.HTTPS}).Draw(t, "protocol")
+		auditRun(t, 2, func(e *Local, ports []int) error {
+			listen := ports[0]
+			first := make([]model.Mapping, 0, n)
+			for i, name := range names {
+				m := propWebRule(itoa(i), listen, up, name)
+				m.Protocol = proto
+				if proto == model.HTTPS {
+					m.TLSCertPath, m.TLSKeyPath = cert, key
+				}
+				first = append(first, m)
 			}
-		}
-		for _, stopped := range res.Stopped {
-			if stopped == addr {
-				t.Fatalf("the web port %s was stopped by an edit that did not touch it: %+v", addr, res)
-			}
-		}
 
-		body, reused := propWebGet(t, client, url, names[0])
-		if body != "A" {
-			t.Fatalf("after the apply the port answered %q, want A", body)
-		}
-		if !reused {
-			t.Fatalf("the web port %s closed the connection that was already open: the client had to dial again", addr)
-		}
+			if _, err := e.Apply(Spec{Mappings: first}); err != nil {
+				return err
+			}
+
+			transport := &http.Transport{TLSClientConfig: insecureTLS()}
+			defer transport.CloseIdleConnections()
+			client := &http.Client{Transport: transport}
+			url := string(proto) + "://127.0.0.1:" + itoa(listen) + "/"
+
+			// One request leaves a connection idle in the pool.
+			if body, _ := propWebGet(t, client, url, names[0]); body != "A" {
+				t.Fatalf("setup: the port answered %q, want A", body)
+			}
+
+			// The edit is somewhere else in the table: a new TCP rule, another
+			// port. The web port's own configuration is untouched.
+			second := append(append([]model.Mapping{}, first...),
+				propRule("tcp", ports[1], propMarker(t, "T")))
+			res, err := e.Apply(Spec{Mappings: second})
+			if err != nil {
+				return err
+			}
+
+			addr := listenAddr(listen)
+			if slices.Contains(res.Started, addr) || slices.Contains(res.Stopped, addr) {
+				t.Fatalf("unchanged web port %s restarted: %+v", addr, res)
+			}
+
+			body, reused := propWebGet(t, client, url, names[0])
+			if body != "A" {
+				t.Fatalf("after the apply the port answered %q, want A", body)
+			}
+			if !reused {
+				t.Fatalf("the web port %s closed the connection that was already open: the client had to dial again", addr)
+			}
+			return nil
+		})
 	})
 }
 
-// TestPropRotatedCertificateRebuildsThePort: 换掉证书文件本身（规则字段
-// 一字未改）必须让端口重建，否则新的证书永远不会被用上。指纹看文件，
-// 不看路径。
+// A certificate rotation at the same path must replace the listener.
 func TestPropRotatedCertificateRebuildsThePort(t *testing.T) {
-	certPath, keyPath := testCert(t)
+	cert, key := testCert(t)
 	rapid.Check(t, func(t *rapid.T) {
-		listen := propFreeTCPPort(t)
-		rule := model.Mapping{
-			ID: "1", Name: "https", Protocol: model.HTTPS, Enabled: true,
-			ListenPort: listen, ServerNames: "secure.example.com",
-			UpstreamHost: "127.0.0.1", UpstreamPort: 1,
-			TLSCertPath: certPath, TLSKeyPath: keyPath,
-		}
-
-		e := NewLocal()
-		t.Cleanup(func() { _ = e.Stop() })
-		if _, err := e.Apply(Spec{Mappings: []model.Mapping{rule}}); err != nil {
-			return
-		}
-
-		// Same rule, different certificate on disk.
-		if err := writeTestCert(certPath, keyPath); err != nil {
-			t.Fatalf("rewrite certificate: %v", err)
-		}
-		res, err := e.Apply(Spec{Mappings: []model.Mapping{rule}})
-		if err != nil {
-			t.Fatalf("reapplying with a rotated certificate: %v", err)
-		}
-		addr := listenAddr(listen)
-		found := false
-		for _, started := range res.Started {
-			if started == addr {
-				found = true
+		rotate := rapid.Bool().Draw(t, "rotate")
+		auditRun(t, 1, func(e *Local, ports []int) error {
+			m := propWebRule("1", ports[0], 1, "secure.example.com")
+			m.Protocol, m.TLSCertPath, m.TLSKeyPath = model.HTTPS, cert, key
+			spec := Spec{Mappings: []model.Mapping{m}}
+			if _, err := e.Apply(spec); err != nil {
+				return err
 			}
-		}
-		if !found {
-			t.Fatalf("the port %s kept serving after its certificate file was replaced: the old certificate would stay in use", addr)
-		}
+			if rotate {
+				if err := writeTestCert(cert, key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := e.Apply(spec)
+			if err != nil {
+				return err
+			}
+			if restarted := slices.Contains(res.Started, listenAddr(ports[0])); restarted != rotate {
+				t.Fatalf("rotate=%v restarted=%v", rotate, restarted)
+			}
+			want, err := tls.LoadX509KeyPair(cert, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := tls.Dial("tcp", net.JoinHostPort("127.0.0.1", itoa(ports[0])), insecureTLS())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if !bytes.Equal(conn.ConnectionState().PeerCertificates[0].Raw, want.Certificate[0]) {
+				t.Fatal("the listener served a different certificate from the one on disk")
+			}
+			return nil
+		})
 	})
 }

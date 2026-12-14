@@ -42,17 +42,27 @@ func TestTerminalPageEmptyStateRenders(t *testing.T) {
 	}
 }
 
-// TestTerminalShellGridPaintsItsOwnBackground is the visual proof that a
-// session's grid really draws: at points in the grid's lower half — clear
-// of the prompt at the top — the pixels are the terminal's own dark
-// background, not the page's canvas. The tab row is there too, with the
-// way to close and to close everything.
 func TestTerminalShellGridPaintsItsOwnBackground(t *testing.T) {
+	checkTerminalGrid(t, true)
+}
+
+func TestTerminalShellGridPaintsInLightThemeToo(t *testing.T) {
+	checkTerminalGrid(t, false)
+}
+
+// 在提示符下方采样，检查终端网格确实覆盖页面底色。
+func checkTerminalGrid(t *testing.T, dark bool) {
+	t.Helper()
 	termLibReady(t)
 	a := testApp(t)
+	canvas := app.Dark().Canvas
+	if !dark {
+		a.SetTheme(app.ThemeLight)
+		canvas = app.Light().Canvas
+	}
 	v := app.NewViewForTest(a)
 	tt := ui.NewTester(v.Draw, 1200, 760)
-	tt.SetDark(true)
+	tt.SetDark(dark)
 	if err := tt.Click("终端"); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +79,6 @@ func TestTerminalShellGridPaintsItsOwnBackground(t *testing.T) {
 	if !ok {
 		t.Fatalf("the terminal grid should be drawn: %v", tt.Texts())
 	}
-	canvas := app.Dark().Canvas
 	img := tt.Image()
 	for _, p := range [][2]int{
 		{int(r.X + r.W/2), int(r.Y + r.H - 24)},
@@ -83,7 +92,7 @@ func TestTerminalShellGridPaintsItsOwnBackground(t *testing.T) {
 		if sameColor(got, canvas) {
 			t.Errorf("the grid should paint its own background at %v, got the canvas %v", p, got)
 		}
-		if got.R > 128 {
+		if dark && got.R > 128 {
 			t.Errorf("the grid should be dark at %v, got %v", p, got)
 		}
 	}
@@ -94,46 +103,6 @@ func TestTerminalShellGridPaintsItsOwnBackground(t *testing.T) {
 	}
 	if got := v.TabCountForTest(); got != 1 {
 		t.Fatalf("want one tab, got %d", got)
-	}
-}
-
-// TestTerminalShellGridPaintsInLightThemeToo runs the same grid check with
-// the page in its light theme. The terminal follows the appearance itself —
-// a light page gets a light grid, a dark one a dark grid — so the point of
-// the assertion is not "dark either way" but "the grid's own background,
-// not the page's": the two are different pixels.
-func TestTerminalShellGridPaintsInLightThemeToo(t *testing.T) {
-	termLibReady(t)
-	a := testApp(t)
-	a.SetTheme(app.ThemeLight)
-	v := app.NewViewForTest(a)
-	tt := ui.NewTester(v.Draw, 1200, 760)
-	tt.SetDark(false)
-	if err := tt.Click("终端"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("新建会话"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, tt, "the shell session to start", func() bool {
-		return !tt.HasText("终端创建中")
-	})
-	if tt.HasText("终端不可用") {
-		t.Skipf("the emulator library refused: %v", tt.Texts())
-	}
-	r, ok := tt.Find("Terminal")
-	if !ok {
-		t.Fatalf("the terminal grid should be drawn: %v", tt.Texts())
-	}
-	img := tt.Image()
-	canvas := app.Light().Canvas
-	for _, p := range [][2]int{
-		{int(r.X + r.W/2), int(r.Y + r.H - 24)},
-		{int(r.X + 20), int(r.Y + r.H - 24)},
-	} {
-		if got := img.RGBAAt(p[0], p[1]); sameColor(got, canvas) {
-			t.Errorf("the grid should paint its own background at %v, got the canvas %v", p, got)
-		}
 	}
 }
 

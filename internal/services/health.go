@@ -128,7 +128,7 @@ func NewChecker(s *store.Store) *Checker {
 // than holding a workspace of its own.
 func (c *Checker) RunOnce() []HealthChange {
 	ws := c.store.ActiveWorkspace()
-	mappings, err := c.store.ListEnabledMappings(ws)
+	mappings, err := c.store.ListHealthCheckMappings(ws)
 	if err != nil {
 		return nil
 	}
@@ -139,9 +139,6 @@ func (c *Checker) RunOnce() []HealthChange {
 	)
 	now := time.Now().UnixMilli()
 	for _, m := range mappings {
-		if !m.HealthCheckEnabled {
-			continue
-		}
 		wg.Add(1)
 		go func(m model.Mapping) {
 			defer wg.Done()

@@ -104,8 +104,7 @@ func Run(opts Options) error {
 	// otherwise stays on the desktop's appearance. The saved choice has
 	// to be in place before the window exists, or its first frame shows
 	// the desktop's material. Later changes go through the same call.
-	ApplyAppearance(a.Theme())
-	a.OnTheme = ApplyAppearance
+	wireAppearance(a)
 
 	// The engine is started here, before the window appears, so that a
 	// failure is known when the first frame draws.
@@ -187,6 +186,16 @@ func Run(opts Options) error {
 		fail("运行失败", err)
 	}
 	return nil
+}
+
+// wireAppearance hands the appearance to the window's material: the saved
+// choice now, before the window exists and shows its first frame in the
+// desktop's material, and every later change through SetTheme. The rail
+// paints nothing of its own over a material, so the material's source is
+// the rail's color.
+func wireAppearance(a *App) {
+	ApplyAppearance(a.Theme())
+	a.OnTheme = ApplyAppearance
 }
 
 // mustBuiltinTemplates parses the embedded YAML templates.

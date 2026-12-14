@@ -148,14 +148,19 @@ type App struct {
 
 	mu sync.Mutex
 	// data below is read by the frame and written from goroutines.
-	mappings  []model.Mapping
-	logs      []model.LogEntry
-	snapshots []model.Snapshot
-	whitelist []model.WhitelistEntry
-	status    Status
-	engine    string
-	dirty     bool
-	busy      bool
+	mappings []model.Mapping
+	// mappingGen counts the publications of mappings. Reload is the only
+	// writer: it bumps the count in the same lock hold that swaps the
+	// slice, so a frame cache keyed by it can only be served against the
+	// slice it was built from.
+	mappingGen uint64
+	logs       []model.LogEntry
+	snapshots  []model.Snapshot
+	whitelist  []model.WhitelistEntry
+	status     Status
+	engine     string
+	dirty      bool
+	busy       bool
 	// busyAction is the foreground task a view may name while busy: a
 	// config pre-check, an apply, or a service start/stop. It is set by
 	// RunAction, not by a button, so the whole window reports one truth.
@@ -165,6 +170,29 @@ type App struct {
 	// switches write them from the background goroutines.
 	workspaces []model.Workspace
 	activeWS   string
+	// mappingCounts is published with workspaces by Reload. The scene
+	// menu is redrawn every frame while open; querying SQLite from that
+	// draw made an unchanged popup repeat the same table scan indefinitely.
+	mappingCounts map[string]int
+	// loaded is the stamp and the data version the published copies were
+	// read under, loadedConnection the pooled connection that version was
+	// read on, and loadedValid whether they may still be taken for
+	// current. Reload reads a set again only when one of these moved since
+	// the copy was read.
+	loaded           store.TableStamp
+	loadedVersion    int64
+	loadedConnection uint64
+	loadedValid      bool
+	// suggestionCache keeps the form's autocomplete lists between frames.
+	// The store's write epoch travels with each entry, so a direct write
+	// invalidates it before it can be served again.
+	suggestionCache [suggestionKindCount]suggestionCacheEntry
+	// chatMappingCache keeps only the rule versions pending chat edits are
+	// checked against. The page copies are rebuilt on every view, so caching
+	// whole drafts here would defeat that snapshot boundary.
+	chatMappingCache map[string]chatMappingFingerprint
+	chatMappingStamp uint64
+	chatMappingValid bool
 	// The settings mirrored into memory — theme, host name, whitelist
 	// switch, nginx log reading — sit behind the mutex for the same reason
 	// the scene list does: the frame reads them every draw, and Wipe writes
@@ -186,8 +214,17 @@ type App struct {
 	failKind string
 	// applyWarn is what the engine could not honor, shown once.
 	applyWarn string
-	// ruleStatus is what each rule is doing, refreshed with the data.
+	// ruleStatus is what each rule is doing, refreshed with the data, and
+	// ruleIndex finds a row of it by mapping id — the first row of a
+	// duplicated id. Both are replaced together, by setRules, and neither
+	// is edited in place: a frame may still be reading the last rows.
 	ruleStatus []engine.RuleStatus
+	ruleIndex  map[string]int
+	// ai holds the AI endpoint settings as the store last saved them. The
+	// frame reads them on every draw, so they are mirrored rather than
+	// fetched: SetAI and its kin write the store first and this second,
+	// and a wipe reloads it with the other settings.
+	ai aiSettings
 	// copied is the last text CopyAddress put on the clipboard.
 	copied string
 	// chatLastRequest is the exact last question used for a retry. It is
@@ -245,6 +282,10 @@ type App struct {
 	filterQuery     string
 	filterRationale string
 	filterIDs       map[string]bool
+	// filterGen counts the publications of the state above. The set is
+	// replaced whole, never written in place, so a frame can keep what it
+	// derived from one publication until the count moves.
+	filterGen uint64
 
 	// The AI chat: the open scene's conversations and a mirror of the
 	// open conversation — its turns, the reply on its way (chatPartial
@@ -339,6 +380,7 @@ func New(p paths.Paths) (*App, error) {
 	a.rates = newRateSampler(a.Eng, a.notify)
 	a.conf = newConfWatch(p.ExportDir, a.notify)
 	a.theme = ThemeChoice(st.Setting(store.SettingTheme, string(ThemeSystem)))
+	a.ai = aiSettingsOf(st)
 	a.whitelistOn = st.WhitelistOn()
 	a.nginxLogRead = st.SettingBool(store.SettingNginxLogRead, true)
 	a.openAtLogin = st.SettingBool(store.SettingOpenAtLogin, false)

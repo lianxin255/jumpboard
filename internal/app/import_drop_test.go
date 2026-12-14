@@ -8,7 +8,6 @@ import (
 
 	"github.com/lianxin255/jumpboard/internal/model"
 	"github.com/lianxin255/jumpboard/internal/nginx"
-	"github.com/lianxin255/jumpboard/internal/paths"
 )
 
 // TestImportKind pins what a dropped file is taken for: the two formats
@@ -34,18 +33,7 @@ func TestImportKind(t *testing.T) {
 // harness the notification tests use, minus the recorder.
 func droppedApp(t *testing.T) *App {
 	t.Helper()
-	t.Setenv("JUMPBOARD_DATA_ROOT", t.TempDir())
-	t.Setenv("JUMPBOARD_NO_KEYCHAIN", "1")
-	p, err := paths.Resolve()
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := New(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
-	return a
+	return newTestApp(t)
 }
 
 // writeDropFile writes one file a drop can carry and returns its path.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lianxin255/jumpboard/internal/model"
+	"github.com/lianxin255/jumpboard/internal/testport"
 )
 
 // The end-to-end tests below apply rules in the app and push real traffic
@@ -18,12 +19,11 @@ import (
 // freePort returns a port nothing listens on.
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := testport.TCP()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return port
 }
 
 // upstream starts an HTTP server that answers "upstream-ok".
@@ -107,6 +107,7 @@ func TestApplyForwardsTraffic(t *testing.T) {
 	if err := tt.Click("应用配置"); err != nil {
 		t.Fatal(err)
 	}
+	waitIdle(t, tt, a, "the apply to finish")
 	waitFor(t, tt, "the engine running", func() bool { return a.Eng.Status() == "running" })
 	waitPort(t, listen, true)
 

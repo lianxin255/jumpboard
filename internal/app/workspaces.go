@@ -17,6 +17,15 @@ func (a *App) WorkspacesState() (list []model.Workspace, active string) {
 	return append([]model.Workspace(nil), a.workspaces...), a.activeWS
 }
 
+// MappingCountsByWorkspace returns the rule count snapshot published with
+// the scene list. The map is replaced by Reload and never mutated after
+// publication, so a frame may read it without copying it.
+func (a *App) MappingCountsByWorkspace() map[string]int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mappingCounts
+}
+
 // ActiveWorkspace returns the id of the scene whose rules the app runs
 // and shows.
 func (a *App) ActiveWorkspace() string {
@@ -28,19 +37,19 @@ func (a *App) ActiveWorkspace() string {
 // ActiveWorkspaceName returns the active scene's name, for a switch's
 // confirmation and the switch's toast.
 func (a *App) ActiveWorkspaceName() string {
-	id := a.ActiveWorkspace()
-	list, _ := a.WorkspacesState()
-	for _, w := range list {
-		if w.ID == id {
-			return w.Name
-		}
-	}
-	return ""
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return workspaceName(a.workspaces, a.activeWS)
 }
 
 // WorkspaceName says what a scene is called, "" when the id names none.
 func (a *App) WorkspaceName(id string) string {
-	list, _ := a.WorkspacesState()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return workspaceName(a.workspaces, id)
+}
+
+func workspaceName(list []model.Workspace, id string) string {
 	for _, w := range list {
 		if w.ID == id {
 			return w.Name

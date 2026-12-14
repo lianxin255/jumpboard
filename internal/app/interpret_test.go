@@ -2,86 +2,16 @@ package app
 
 import (
 	"bytes"
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/lianxin255/jumpboard/internal/model"
 	"github.com/lianxin255/jumpboard/internal/nginx"
 )
 
-// interpretGateway is an in-process AI endpoint for the interpretation
-// tests: it counts and records the requests and answers with a small
-// usable interpretation.
-type interpretGateway struct {
-	mu   sync.Mutex
-	body []byte
-	hits int
-}
-
-func (g *interpretGateway) handler(w http.ResponseWriter, r *http.Request) {
-	b, _ := io.ReadAll(r.Body)
-	g.mu.Lock()
-	g.body, g.hits = b, g.hits+1
-	g.mu.Unlock()
-	content := `{"summary":"ok","listeners":["a"],"forwards":["b"],"risks":["c"],"notes":["d"]}`
-	reply, _ := json.Marshal(map[string]any{
-		"choices": []any{map[string]any{"message": map[string]any{"content": content}}},
-	})
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(reply)
-}
-
-// content returns the user message of the captured request.
-func (g *interpretGateway) content(t *testing.T) string {
-	t.Helper()
-	g.mu.Lock()
-	body := g.body
-	g.mu.Unlock()
-	if body == nil {
-		t.Fatal("the gateway saw no request")
-	}
-	var req struct {
-		Messages []struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range req.Messages {
-		if m.Role == "user" {
-			return m.Content
-		}
-	}
-	t.Fatal("no user message in the request")
-	return ""
-}
-
-// hitCount returns how many requests reached the gateway.
-func (g *interpretGateway) hitCount(t *testing.T) int {
-	t.Helper()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.hits
-}
-
-// serveInterpret wires the gateway in as the app's AI endpoint.
-func serveInterpret(t *testing.T, a *App, g *interpretGateway) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
-}
+const interpretationReply = `{"summary":"ok","listeners":["a"],"forwards":["b"],"risks":["c"],"notes":["d"]}`
 
 // TestInterpretConfSendsLocalParse pins what a conf's interpretation is
 // built from: the file itself and the local parse's summary. Who listens
@@ -100,8 +30,7 @@ func TestInterpretConfSendsLocalParse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g := &interpretGateway{}
-	serveInterpret(t, a, g)
+	g := serveAIReply(t, a, interpretationReply)
 	if err := a.InterpretFile("conf", path); err != nil {
 		t.Fatalf("InterpretFile: %v", err)
 	}
@@ -135,8 +64,7 @@ func TestInterpretConfParseFailureDegrades(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g := &interpretGateway{}
-	serveInterpret(t, a, g)
+	g := serveAIReply(t, a, interpretationReply)
 	if err := a.InterpretFile("conf", path); err != nil {
 		t.Fatalf("a conf the parser cannot read should still interpret: %v", err)
 	}
@@ -158,8 +86,7 @@ func TestInterpretFileTooLarge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g := &interpretGateway{}
-	serveInterpret(t, a, g)
+	g := serveAIReply(t, a, interpretationReply)
 	err := a.InterpretFile("conf", path)
 	if err == nil || !strings.Contains(err.Error(), "超过 256 KB") ||
 		!strings.Contains(err.Error(), "big.conf") {
@@ -174,8 +101,7 @@ func TestInterpretFileTooLarge(t *testing.T) {
 // error naming the file, never a crash.
 func TestInterpretFileMissing(t *testing.T) {
 	a := droppedApp(t)
-	g := &interpretGateway{}
-	serveInterpret(t, a, g)
+	g := serveAIReply(t, a, interpretationReply)
 	err := a.InterpretFile("", filepath.Join(t.TempDir(), "gone", "missing.conf"))
 	if err == nil || !strings.Contains(err.Error(), "读取") ||
 		!strings.Contains(err.Error(), "missing.conf") {
@@ -218,8 +144,7 @@ func TestInterpretAccessLogFromLogsPage(t *testing.T) {
 		t.Fatal("the access log read should be on by default")
 	}
 
-	g := &interpretGateway{}
-	serveInterpret(t, a, g)
+	g := serveAIReply(t, a, interpretationReply)
 	if err := a.InterpretAccessLog(); err != nil {
 		t.Fatalf("InterpretAccessLog: %v", err)
 	}
@@ -256,8 +181,7 @@ func TestInterpretNeedsAI(t *testing.T) {
 		}
 	}
 
-	g := &interpretGateway{}
-	serveInterpret(t, a, g)
+	serveAIReply(t, a, interpretationReply)
 	if err := a.InterpretDroppedConf(); err == nil ||
 		!strings.Contains(err.Error(), "还没有刚导入的配置可解读") {
 		t.Fatalf("without an import: %v", err)
@@ -285,8 +209,7 @@ func TestInterpretDroppedConfTravels(t *testing.T) {
 		t.Fatalf("the import should be remembered: %+v ok=%v", imp, ok)
 	}
 
-	g := &interpretGateway{}
-	serveInterpret(t, a, g)
+	g := serveAIReply(t, a, interpretationReply)
 	if err := a.InterpretDroppedConf(); err != nil {
 		t.Fatalf("InterpretDroppedConf: %v", err)
 	}

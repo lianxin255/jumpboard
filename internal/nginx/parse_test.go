@@ -1,7 +1,11 @@
 package nginx
 
 import (
+	"fmt"
+	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 
 	"github.com/lianxin255/jumpboard/internal/model"
 )
@@ -69,5 +73,101 @@ func TestParseRejectsTruncated(t *testing.T) {
 	conf := "http {\n  server {\n    listen 8080;\n"
 	if _, err := Parse(conf); err == nil {
 		t.Error("a truncated configuration should be an error")
+	}
+}
+
+func TestPropParsedDirectivesStayInTheirServerAndKeepOrder(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		var conf strings.Builder
+		conf.WriteString("http {\n")
+		blocks := rapid.IntRange(1, 5).Draw(t, "servers")
+		headers, extra := make([][]string, blocks), make([][]string, blocks)
+		for i := range blocks {
+			fmt.Fprintf(&conf, "  server {\n    listen %d;\n    location / {\n", 8080+i)
+			count := rapid.IntRange(0, 40).Draw(t, "directives")
+			for j := range count {
+				var line string
+				if rapid.Bool().Draw(t, "header") {
+					line = fmt.Sprintf("proxy_set_header X-Test-%d %d", j, i)
+					headers[i] = append(headers[i], line+";")
+				} else {
+					line = fmt.Sprintf("proxy_read_timeout %ds", 1+i+j)
+					extra[i] = append(extra[i], line+";")
+				}
+				if rapid.Bool().Draw(t, "semicolon") {
+					line += ";"
+				}
+				fmt.Fprintln(&conf, "     ", line)
+			}
+			conf.WriteString("    }\n  }\n")
+		}
+		conf.WriteString("}\n")
+		got, err := Parse(conf.String())
+		if err != nil || len(got) != blocks {
+			t.Fatalf("parsed %d servers, want %d: %v", len(got), blocks, err)
+		}
+		for i, m := range got {
+			if m.ProxyHeaders != strings.Join(headers[i], "\n") || m.ExtraDirectives != strings.Join(extra[i], "\n") {
+				t.Fatalf("server %d: headers %q, extra %q; want %q, %q", i, m.ProxyHeaders, m.ExtraDirectives, headers[i], extra[i])
+			}
+		}
+	})
+}
+
+// An nginx snapshot records the emitted configuration. These two valid UI
+// modes deliberately emit the same directives; a reader cannot infer the
+// original mode from that snapshot, even if it preserves all six headers.
+func TestPropSnapshotTextCannotDistinguishEquivalentProxyModes(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		rule := model.Mapping{
+			Name: "site", Enabled: true, Protocol: model.HTTP,
+			ListenPort:   rapid.IntRange(1, 65535).Draw(t, "listen"),
+			UpstreamHost: "127.0.0.1", UpstreamPort: rapid.IntRange(1, 65535).Draw(t, "upstream"),
+			ListenPath: rapid.SampledFrom([]string{"/", "/api", "/static"}).Draw(t, "path"),
+			ProxyMode:  model.ProxyStandard,
+		}
+		opts := GenOptions{Now: fixedNow}
+		standard := Generate([]model.Mapping{rule}, opts)
+		rule.ProxyMode = model.ProxyCustom
+		rule.ProxyHeaders = strings.Join(standardProxyHeaders(""), "\n")
+		custom := Generate([]model.Mapping{rule}, opts)
+		if custom != standard || !strings.Contains(custom, "proxy_set_header Host $host;") {
+			t.Fatalf("expected two distinct modes to produce the same non-empty proxy configuration")
+		}
+	})
+}
+
+// 57f5c41：location 中的跳转只属于当前路径，不能吞掉规则或把跳转标记传给下一条。
+func TestPropLocationRedirectKeepsItsServer(t *testing.T) {
+	for mask := 0; mask < 8; mask++ {
+		for target := range 3 {
+			t.Run(fmt.Sprintf("redirects=%03b/location=%d", mask, target), func(t *testing.T) {
+				var rules []model.Mapping
+				for i := range 3 {
+					rules = append(rules, model.Mapping{
+						Name: fmt.Sprintf("site-%d", i), Protocol: model.HTTPS, Enabled: true,
+						ServerNames: fmt.Sprintf("site-%d.example", i), ListenPort: 8443 + i,
+						ListenPath: fmt.Sprintf("/path-%d", i), UpstreamHost: "localhost", UpstreamPort: 9000 + i,
+						RedirectHTTP: mask&(1<<i) != 0, TLSCertPath: "/cert", TLSKeyPath: "/key",
+					})
+				}
+				conf := Generate(rules, GenOptions{Now: fixedNow})
+				location := "location " + rules[target].ListenPath + " {"
+				if strings.Count(conf, location) != 1 {
+					t.Fatalf("expected exactly one %q", location)
+				}
+				conf = strings.Replace(conf, location, location+"\n      return 301 /moved;", 1)
+				got, err := Parse(conf)
+				if err != nil || len(got) != len(rules) {
+					t.Fatalf("read %d rules, want %d: %v", len(got), len(rules), err)
+				}
+				for i, m := range got {
+					want := rules[i]
+					if m.Name != want.Name || m.RedirectHTTP != want.RedirectHTTP || m.ListenPath != want.ListenPath || m.UpstreamPort != want.UpstreamPort {
+						t.Fatalf("rule %d: name=%q redirect=%v path=%q upstream port=%d; want %q %v %q %d", i, m.Name, m.RedirectHTTP, m.ListenPath, m.UpstreamPort, want.Name, want.RedirectHTTP, want.ListenPath, want.UpstreamPort)
+					}
+				}
+			})
+		}
 	}
 }

@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"strconv"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/lianxin255/jumpboard/internal/app/icons"
 	"github.com/lianxin255/jumpboard/internal/model"
@@ -203,7 +205,7 @@ func listenLabel(host string, m model.Mapping) (label string, defaultPort bool) 
 	if port == 0 {
 		return noPortLabel, false
 	}
-	return fmt.Sprintf("%s:%d", host, port), m.ListenPort == 0
+	return host + ":" + strconv.Itoa(port), m.ListenPort == 0
 }
 
 // forwardCell shows what the mapping listens on and where it goes: the
@@ -217,7 +219,6 @@ func listenLabel(host string, m model.Mapping) (label string, defaultPort bool) 
 func (v *View) forwardCell(c *ui.Context, t Tokens, m model.Mapping, narrow bool) {
 	localLabel, blankPort := localListenLabel(m)
 	noPort := localLabel == noPortLabel
-	info := v.App.RuleInfo(m.ID)
 	a := v.App
 	// The address is what someone shares, so a click puts it on the
 	// clipboard rather than making them select the text by hand. A local
@@ -280,7 +281,8 @@ func (v *View) forwardCell(c *ui.Context, t Tokens, m model.Mapping, narrow bool
 				upstream(RowTitleSize)
 			})
 		}
-		if m.Group != "" || a.ShowTraffic() {
+		showTraffic := a.ShowTraffic()
+		if m.Group != "" || showTraffic {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				// The group is a label, not a control — the chips above the
 				// table are where a group is picked, this only says which
@@ -290,7 +292,8 @@ func (v *View) forwardCell(c *ui.Context, t Tokens, m model.Mapping, narrow bool
 						Label("分组 "+m.Group).Tooltip("分组："+m.Group).
 						Padding(2, 6).Radius(RadiusChip).Background(t.Chip).Border(1, t.Border)
 				}
-				if a.ShowTraffic() {
+				if showTraffic {
+					info := a.RuleInfo(m.ID)
 					if info.Active > 0 {
 						ui.Textf(c, "· %d 活跃", info.Active).FontSize(CaptionSize).FontFeatures("tnum").
 							TextColor(t.Success).

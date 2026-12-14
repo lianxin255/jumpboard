@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -259,6 +260,50 @@ func TestPropTheTableSaysWhereTrafficGoes(t *testing.T) {
 				t.Fatalf("the table says 「%s」 goes to %s:%d, but its port %d leads to %q (%v) and %s:%d leads to %q (%v)",
 					row.Name, host, backendPort, listenPort, got, gerr, host, backendPort, want, werr)
 			}
+		}
+	})
+}
+
+// Reusing a listener for a new mapping changes which row can report it.
+// Stopping the engine must be visible even after a row has been read.
+func TestPropRuleStateTracksReapplyAndStop(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		e := NewLocal()
+		defer e.Stop()
+		count := rapid.IntRange(1, 6).Draw(t, "rules")
+		_, rules := propFirstApply(t, e, count, 1)
+		check := func(id string, want bool) {
+			t.Helper()
+			on, problem := e.RuleState(id)
+			if on != want || (problem == "") != want {
+				t.Fatalf("rule %q: listening=%t reason=%q, want listening=%t", id, on, problem, want)
+			}
+		}
+		for _, rule := range rules {
+			check(rule.ID, true)
+		}
+		i := rapid.IntRange(0, count-1).Draw(t, "replaced")
+		old := rules[i].ID
+		rules = slices.Clone(rules)
+		rules[i].ID = "replacement"
+		if _, err := e.Apply(Spec{Mappings: rules}); err != nil {
+			t.Fatal(err)
+		}
+		check(old, false)
+		for _, rule := range rules {
+			check(rule.ID, true)
+		}
+		if err := e.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		for _, rule := range rules {
+			check(rule.ID, false)
+			// 在引擎使用的地址重新监听，逐个验证报告已停止的端口已释放。
+			socket, err := net.Listen("tcp", listenAddr(rule.ListenPort))
+			if err != nil {
+				t.Fatalf("rebind stopped TCP rule %q on port %d: %v", rule.ID, rule.ListenPort, err)
+			}
+			defer socket.Close()
 		}
 	})
 }

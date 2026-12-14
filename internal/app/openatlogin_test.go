@@ -4,32 +4,13 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/lianxin255/jumpboard/internal/paths"
 	"github.com/lianxin255/jumpboard/internal/store"
 )
-
-// loginApp builds an app on a throwaway data directory, with no desktop
-// behind the login-item hook, like the other appt tests.
-func loginApp(t *testing.T) *App {
-	t.Helper()
-	t.Setenv("JUMPBOARD_DATA_ROOT", t.TempDir())
-	t.Setenv("JUMPBOARD_NO_KEYCHAIN", "1")
-	p, err := paths.Resolve()
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := New(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
-	return a
-}
 
 // TestOpenAtLoginStartsOff pins the default: nothing starts at login until
 // the user asks, and an unset key reads as off.
 func TestOpenAtLoginStartsOff(t *testing.T) {
-	a := loginApp(t)
+	a := newTestApp(t)
 	if a.OpenAtLogin() {
 		t.Error("a fresh app should not start at login")
 	}
@@ -42,7 +23,7 @@ func TestOpenAtLoginStartsOff(t *testing.T) {
 // hook: there is no desktop to register with, so the choice is only
 // recorded, in the field the switch reads and in the store.
 func TestSetOpenAtLoginRecordsTheChoice(t *testing.T) {
-	a := loginApp(t)
+	a := newTestApp(t)
 	if err := a.SetOpenAtLogin(true); err != nil {
 		t.Fatalf("turning it on: %v", err)
 	}
@@ -67,7 +48,7 @@ func TestSetOpenAtLoginRecordsTheChoice(t *testing.T) {
 // that changes nothing writes nothing, so the log keeps no phantom flip.
 // A sentinel sits behind the field's back to catch the write.
 func TestSetOpenAtLoginSameValueIsNoOp(t *testing.T) {
-	a := loginApp(t)
+	a := newTestApp(t)
 	if err := a.SetOpenAtLogin(true); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +67,7 @@ func TestSetOpenAtLoginSameValueIsNoOp(t *testing.T) {
 // development build gives — no app bundle to register — which must leave
 // the switch and the store as they were.
 func TestSetOpenAtLoginHookFailureChangesNothing(t *testing.T) {
-	a := loginApp(t)
+	a := newTestApp(t)
 	a.OnOpenAtLogin = func(bool) error { return errors.New("no bundle") }
 	if err := a.SetOpenAtLogin(true); err == nil {
 		t.Fatal("the desktop's refusal should come back")
@@ -103,7 +84,7 @@ func TestSetOpenAtLoginHookFailureChangesNothing(t *testing.T) {
 // desktop's login items say wins over whatever the store held, and a
 // report that agrees with the mirror writes nothing.
 func TestSyncOpenAtLoginFollowsTheDesktop(t *testing.T) {
-	a := loginApp(t)
+	a := newTestApp(t)
 	a.SyncOpenAtLogin(true)
 	if !a.OpenAtLogin() {
 		t.Error("the mirror should follow the desktop")

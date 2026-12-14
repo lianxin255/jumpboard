@@ -6,25 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lianxin255/jumpboard/internal/model"
-	"github.com/lianxin255/jumpboard/internal/paths"
 )
-
-// listenApp：建在一次性数据目录上、不用钥匙串的 App。
-func listenApp(t *testing.T) *App {
-	t.Helper()
-	t.Setenv("JUMPBOARD_NO_KEYCHAIN", "1")
-	t.Setenv("JUMPBOARD_DATA_ROOT", t.TempDir())
-	p, err := paths.Resolve()
-	if err != nil {
-		t.Fatalf("resolve paths: %v", err)
-	}
-	a, err := New(p)
-	if err != nil {
-		t.Fatalf("new app: %v", err)
-	}
-	t.Cleanup(a.Close)
-	return a
-}
 
 // countText：text 在这一帧上出现了几次。
 func countText(texts []string, text string) int {
@@ -41,7 +23,7 @@ func countText(texts []string, text string) int {
 // 和审阅面板，核对它们说的话与标签一致：没有端口的 TCP 规则照实说明、不是一个
 // 可复制的地址；留空的 Web 规则显示默认端口和标记；显式端口只显示端口本身。
 func TestRowsAndDraftCardsSayWhatTheLabelSays(t *testing.T) {
-	a := listenApp(t)
+	a := newTestApp(t)
 	rules := []model.Mapping{
 		{Name: "没端口的库", Protocol: model.TCP, Enabled: true, UpstreamHost: "10.0.0.9", UpstreamPort: 3306},
 		{Name: "默认站", Protocol: model.HTTP, Enabled: true, UpstreamHost: "10.0.0.9", UpstreamPort: 8080},

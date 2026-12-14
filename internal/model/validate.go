@@ -1,13 +1,40 @@
 package model
 
 import (
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ValidPort reports whether p is a usable TCP/UDP port.
 func ValidPort(p int) bool { return p >= 1 && p <= 65535 }
+
+// LimitRunes keeps at most limit source runes, adding suffix only after a cut.
+// An uncut string retains its original bytes. A cut prefix decodes invalid
+// bytes as replacement runes, matching conversion through []rune.
+func LimitRunes(s string, limit int, suffix string) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(s) > limit {
+		for end := range s {
+			if limit == 0 {
+				prefix := s[:end]
+				if !utf8.ValidString(prefix) {
+					return string([]rune(prefix)) + suffix
+				}
+				if suffix == "" {
+					return strings.Clone(prefix)
+				}
+				return prefix + suffix
+			}
+			limit--
+		}
+	}
+	return s
+}
 
 // ClampInt limits n to [lo, hi].
 func ClampInt(n, lo, hi int) int {
@@ -20,42 +47,21 @@ func ClampInt(n, lo, hi int) int {
 	return n
 }
 
-var leadingZero = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})$`)
-
 // ValidIPOrCIDR reports whether s is an IPv4 address or an IPv4 CIDR block.
 // Leading zeros are rejected, and so is 0.0.0.0/0, which would match every
 // address and silently turn the whitelist off.
 func ValidIPOrCIDR(s string) bool {
 	ipPart, cidr, hasCIDR := strings.Cut(s, "/")
-	segs := strings.Split(ipPart, ".")
-	if len(segs) != 4 {
+	addr, err := netip.ParseAddr(ipPart)
+	if err != nil || !addr.Is4() {
 		return false
-	}
-	for _, seg := range segs {
-		if !leadingZero.MatchString(seg) {
-			return false
-		}
-		n, err := strconv.Atoi(seg)
-		if err != nil || n < 0 || n > 255 {
-			return false
-		}
 	}
 	if !hasCIDR {
 		return true
 	}
-	if cidr == "" {
-		return false
-	}
-	for _, r := range cidr {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	bits, err := strconv.Atoi(cidr)
-	if err != nil || bits < 0 || bits > 32 {
-		return false
-	}
-	return bits != 0
+	// Historical backups allow zero padding on the mask, but never a sign.
+	bits, err := strconv.ParseUint(cidr, 10, 8)
+	return err == nil && bits >= 1 && bits <= 32
 }
 
 var (

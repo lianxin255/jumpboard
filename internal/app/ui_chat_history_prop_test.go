@@ -22,165 +22,153 @@ import (
 // 服务名和端口。现在正文只用本轮的 turn.Content，卡片只在 turn.Card != nil 时画，
 // 说明只画 turn.Note。
 func TestPropHistoricalBubblesExplainTheirOwnTurn(t *testing.T) {
-	var kindSeen [4]int
-	historical, sixDrafts := 0, 0
-	rapid.Check(t, func(t *rapid.T) {
-		a := a3App(t)
-		fake := &a1ChatFake{status: 200}
-		srv := httptest.NewServer(fake)
-		t.Cleanup(srv.Close)
-		if err := a.SetAI(srv.URL, "test-model"); err != nil {
-			t.Fatalf("配置假 AI 服务：%v", err)
-		}
-		rounds := rapid.IntRange(2, 5).Draw(t, "rounds")
+	t.Run("历史和待审草稿", func(t *testing.T) {
+		rs := []a1Round{{kind: 0, drafts: 6}, {kind: 1, drafts: 2}, {kind: 2}, {kind: 3}, {kind: 0, drafts: 1}}
+		checkChatBubbles(t, newTestApp(t), rs, 1200, 760, false)
+	})
+	t.Run("随机对话", rapid.MakeCheck(func(t *rapid.T) {
+		rs := make([]a1Round, rapid.IntRange(2, 5).Draw(t, "rounds"))
 		width := rapid.IntRange(960, 1800).Draw(t, "width")
 		height := rapid.IntRange(640, 1500).Draw(t, "height")
 		dark := rapid.Bool().Draw(t, "dark")
-
-		// 每轮的回复种类、服务名和端口区间都按轮分开：第 i 轮叫 svc{i}-{j}，
-		// 监听端口 20000+50i+j，所以别的轮的标记不会是这一轮的子串。
-		rs := make([]a1Round, rounds)
 		for i := range rs {
-			r := a1Round{kind: rapid.IntRange(0, 3).Draw(t, fmt.Sprintf("kind%d", i))}
-			base := 20000 + 50*i
-			port := func(j int) string { return fmt.Sprint(base + j) }
-			name := func(j int) string { return fmt.Sprintf("svc%d-%d", i, j) }
-			var reply string
+			r := &rs[i]
+			r.kind = rapid.IntRange(0, 3).Draw(t, fmt.Sprintf("kind%d", i))
 			switch r.kind {
 			case 0:
 				r.drafts = rapid.IntRange(1, 6).Draw(t, fmt.Sprintf("drafts%d", i))
-				items := make([]string, r.drafts)
-				for j := range items {
-					items[j] = a1DraftJSON(name(j), base+j, "192.168.1.10")
-				}
-				reply = "```json\n{\"drafts\":[" + strings.Join(items, ",") + "]}\n```"
-				for j := 0; j < r.drafts; j++ {
-					r.names = append(r.names, name(j))
-					r.ports = append(r.ports, port(j))
-				}
 			case 1:
-				n := rapid.IntRange(1, 3).Draw(t, fmt.Sprintf("drafts%d", i))
-				items := make([]string, n)
-				for j := range items {
-					// 没有上游地址的草稿会被丢弃
-					items[j] = a1DraftJSON(name(j), base+j, "")
-					r.names = append(r.names, name(j))
-					r.ports = append(r.ports, port(j))
-				}
-				reply = "```json\n{\"drafts\":[" + strings.Join(items, ",") + "]}\n```"
-				r.drafts = n
-			case 2:
-				reply = `{"drafts":[]}`
-			default:
-				r.names, r.ports = []string{name(0)}, []string{port(0)}
-				reply = fmt.Sprintf("本轮只说 %s，监听端口 %s，没有草稿。", name(0), port(0))
-			}
-			rs[i] = r
-			fake.setReply(reply)
-			if err := a.RunChatSync(fmt.Sprintf("第 %d 轮", i)); err != nil {
-				t.Fatalf("第 %d 轮（%dx%d）对话：%v", i, width, height, err)
+				r.drafts = rapid.IntRange(1, 3).Draw(t, fmt.Sprintf("drafts%d", i))
 			}
 		}
-		view := a.AIChatView()
-		if len(view.Turns) != 2*rounds {
-			t.Fatalf("应有 %d 个回合，实际 %d（%v）", 2*rounds, len(view.Turns), a3TurnShape(view.Turns))
-		}
-		choice := ThemeLight
-		if dark {
-			choice = ThemeDark
-		}
-		a.SetTheme(choice)
-		v := NewViewForTest(a)
-		for idx, turn := range view.Turns {
-			if turn.Role != ai.RoleUser {
-				continue
-			}
-			i := idx / 2
-			reply := view.Turns[idx+1]
-			r := rs[i]
-			where := fmt.Sprintf("第 %d 轮（种类 %d，%dx%d，主题 %v）", i, r.kind, width, height, choice)
-			// 单独把这一轮的气泡画满整个窗口，列表的虚拟滚动不会把别的行混进来；
-			// 传进去的是完整对话视图，所以「拿到最新一轮的草稿」这类错误逃不掉。
-			tt := ui.NewTester(func(c *ui.Context) {
-				tk := TokensFor(a.Theme(), c.Theme().Dark)
-				c.SetTheme(theme(tk))
-				v.chatRow(c, tk, view, chatTurnView{ChatTurn: reply})
-			}, width, height)
-			tt.SetDark(dark)
-			tt.Frame()
-			shown := strings.Join(tt.Texts(), "\n")
+		checkChatBubbles(t, a3App(t), rs, width, height, dark)
+	}))
+}
 
-			// 主断言：别的轮的服务名和端口一个都不出现。
-			for m := range rs {
-				if m == i {
-					continue
-				}
-				for _, marker := range append(append([]string{}, rs[m].names...), rs[m].ports...) {
-					if strings.Contains(shown, marker) {
-						t.Fatalf("%s 的气泡里出现了第 %d 轮的 %q：%q", where, m, marker, a3OneLine(shown))
-					}
-				}
+func checkChatBubbles(t rapid.TB, a *App, rs []a1Round, width, height int, dark bool) {
+	t.Helper()
+	fake := &a1ChatFake{status: 200}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if err := a.SetAI(srv.URL, "test-model"); err != nil {
+		t.Fatalf("配置假 AI 服务：%v", err)
+	}
+	// 每轮的回复种类、服务名和端口区间都按轮分开：第 i 轮叫 svc{i}-{j}，
+	// 监听端口 20000+50i+j，所以别的轮的标记不会是这一轮的子串。
+	rounds := len(rs)
+	for i := range rs {
+		r := &rs[i]
+		base := 20000 + 50*i
+		port := func(j int) string { return fmt.Sprint(base + j) }
+		name := func(j int) string { return fmt.Sprintf("svc%d-%d", i, j) }
+		var reply string
+		switch r.kind {
+		case 0, 1:
+			host := "192.168.1.10"
+			if r.kind == 1 {
+				host = "" // 缺少上游地址的草稿应被丢弃。
 			}
-			// 这一条也要说出自己这一轮的事，不能是一张白纸。
-			a1AssertOwnTurn(t, r, shown, where)
-			if strings.Contains(shown, "见下方预览") {
-				t.Fatalf("%s 的气泡还在让人去看别处的预览：%q", where, a3OneLine(shown))
+			items := make([]string, r.drafts)
+			for j := range items {
+				items[j] = a1DraftJSON(name(j), base+j, host)
+				r.names = append(r.names, name(j))
+				r.ports = append(r.ports, port(j))
 			}
-			entries := a1DraftEntries(tt)
-			// 每条新回复都会把此前的待审草稿降为历史（internal/appt/ai_chat.go:774），
-			// 所以只有最后一轮可能还是待审。
-			pending := r.kind == 0 && i == rounds-1
-			switch {
-			case pending:
-				// 最新一轮有待审草稿时才有入口
-				if reply.Card == nil || reply.Card.State != ChatDraftPending {
-					t.Fatalf("%s 应该是待审草稿，实际卡片 %s", where, a1CardShape(reply.Card))
-				}
-				if len(entries) != 1 || entries[0] != "审阅草稿" {
-					t.Fatalf("%s 的入口应是「审阅草稿」，实际 %q", where, entries)
-				}
-			case r.kind == 0:
-				historical++
-				if reply.Card == nil || reply.Card.State != ChatDraftHistory {
-					t.Fatalf("%s 已被后面的回复盖过，应该是历史草稿，实际卡片 %s", where, a1CardShape(reply.Card))
-				}
-				if len(entries) != 0 {
-					t.Fatalf("%s 是历史气泡，不该有草稿入口，实际 %q", where, entries)
-				}
-			case len(entries) != 0:
-				t.Fatalf("%s 没有草稿卡片，不该有草稿入口，实际 %q", where, entries)
-			}
-			if r.kind == 0 && r.drafts == 6 {
-				sixDrafts++
-			}
-			kindSeen[r.kind]++
+			reply = "```json\n{\"drafts\":[" + strings.Join(items, ",") + "]}\n```"
+		case 2:
+			reply = `{"drafts":[]}`
+		default:
+			r.names, r.ports = []string{name(0)}, []string{port(0)}
+			reply = fmt.Sprintf("本轮只说 %s，监听端口 %s，没有草稿。", name(0), port(0))
 		}
-
-		// 真实的对话页也要成立：没有「见下方预览」这种把人支走的说明。
-		a.SetPage(PageAIChat)
-		tt := ui.NewTester(v.Draw, width, height)
+		fake.setReply(reply)
+		if err := a.RunChatSync(fmt.Sprintf("第 %d 轮", i)); err != nil {
+			t.Fatalf("第 %d 轮（%dx%d）对话：%v", i, width, height, err)
+		}
+	}
+	view := a.AIChatView()
+	if len(view.Turns) != 2*rounds {
+		t.Fatalf("应有 %d 个回合，实际 %d（%v）", 2*rounds, len(view.Turns), a3TurnShape(view.Turns))
+	}
+	choice := ThemeLight
+	if dark {
+		choice = ThemeDark
+	}
+	a.SetTheme(choice)
+	v := NewViewForTest(a)
+	for i, r := range rs {
+		question, reply := view.Turns[2*i], view.Turns[2*i+1]
+		if question.Role != ai.RoleUser || reply.Role != ai.RoleAssistant {
+			t.Fatalf("第 %d 轮的角色为 %q、%q", i, question.Role, reply.Role)
+		}
+		where := fmt.Sprintf("第 %d 轮（种类 %d，%dx%d，主题 %v）", i, r.kind, width, height, choice)
+		// 单独把这一轮的气泡画满整个窗口，列表的虚拟滚动不会把别的行混进来；
+		// 传进去的是完整对话视图，所以「拿到最新一轮的草稿」这类错误逃不掉。
+		tt := ui.NewTester(func(c *ui.Context) {
+			tk := TokensFor(a.Theme(), c.Theme().Dark)
+			c.SetTheme(theme(tk))
+			v.chatRow(c, tk, view, chatTurnView{ChatTurn: reply})
+		}, width, height)
 		tt.SetDark(dark)
 		tt.Frame()
-		if tt.HasText("见下方预览") {
-			t.Fatalf("对话页（%dx%d，主题 %v）出现了「见下方预览」：%q", width, height, choice, a3OneLine(strings.Join(tt.Texts(), "\n")))
+		shown := strings.Join(tt.Texts(), "\n")
+
+		// 主断言：别的轮的服务名和端口一个都不出现。
+		for m := range rs {
+			if m == i {
+				continue
+			}
+			for _, marker := range append(append([]string{}, rs[m].names...), rs[m].ports...) {
+				if strings.Contains(shown, marker) {
+					t.Fatalf("%s 的气泡里出现了第 %d 轮的 %q：%q", where, m, marker, a3OneLine(shown))
+				}
+			}
 		}
-		if !tt.HasText("JumpBoard 助手") {
-			t.Fatalf("对话页（%dx%d，主题 %v）没有画出对话：%q", width, height, choice, a3OneLine(strings.Join(tt.Texts(), "\n")))
+		// 这一条也要说出自己这一轮的事，不能是一张白纸。
+		a1AssertOwnTurn(t, r, shown, where)
+		if strings.Contains(shown, "见下方预览") {
+			t.Fatalf("%s 的气泡还在让人去看别处的预览：%q", where, a3OneLine(shown))
 		}
-	})
-	for k, n := range kindSeen {
-		if n == 0 {
-			t.Fatalf("空洞：回复种类 %d 一次都没出现", k)
+		entries := a1DraftEntries(tt)
+		// 每条新回复都会把此前的待审草稿降为历史（internal/appt/ai_chat.go:774），
+		// 所以只有最后一轮可能还是待审。
+		pending := r.kind == 0 && i == rounds-1
+		switch {
+		case pending:
+			// 最新一轮有待审草稿时才有入口
+			if reply.Card == nil || reply.Card.State != ChatDraftPending {
+				t.Fatalf("%s 应该是待审草稿，实际卡片 %s", where, a1CardShape(reply.Card))
+			}
+			if len(entries) != 1 || entries[0] != "审阅草稿" {
+				t.Fatalf("%s 的入口应是「审阅草稿」，实际 %q", where, entries)
+			}
+		case r.kind == 0:
+			if reply.Card == nil || reply.Card.State != ChatDraftHistory {
+				t.Fatalf("%s 已被后面的回复盖过，应该是历史草稿，实际卡片 %s", where, a1CardShape(reply.Card))
+			}
+			if len(entries) != 0 {
+				t.Fatalf("%s 是历史气泡，不该有草稿入口，实际 %q", where, entries)
+			}
+		case len(entries) != 0:
+			t.Fatalf("%s 没有草稿卡片，不该有草稿入口，实际 %q", where, entries)
 		}
 	}
-	if historical == 0 {
-		t.Fatal("空洞：没有出现过后来的回复盖过草稿的历史气泡")
+
+	// 真实的对话页也要成立：没有「见下方预览」这种把人支走的说明。
+	a.SetPage(PageAIChat)
+	tt := ui.NewTester(v.Draw, width, height)
+	tt.SetDark(dark)
+	tt.Frame()
+	if tt.HasText("见下方预览") {
+		t.Fatalf("对话页（%dx%d，主题 %v）出现了「见下方预览」：%q", width, height, choice, a3OneLine(strings.Join(tt.Texts(), "\n")))
 	}
-	t.Logf("种类出现次数 %v，历史气泡 %d 次，六条草稿 %d 次", kindSeen, historical, sixDrafts)
+	if !tt.HasText("JumpBoard 助手") {
+		t.Fatalf("对话页（%dx%d，主题 %v）没有画出对话：%q", width, height, choice, a3OneLine(strings.Join(tt.Texts(), "\n")))
+	}
 }
 
 // a1AssertOwnTurn 检查第 r 轮的气泡确实说了自己这一轮的事。
-func a1AssertOwnTurn(t *rapid.T, r a1Round, shown, where string) {
+func a1AssertOwnTurn(t rapid.TB, r a1Round, shown, where string) {
 	t.Helper()
 	for _, marker := range append(append([]string{}, r.names...), r.ports...) {
 		if r.kind == 1 && strings.Contains(shown, marker) {

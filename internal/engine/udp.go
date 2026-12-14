@@ -5,8 +5,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/lianxin255/jumpboard/internal/model"
 )
 
 // UDP forwarder: one socket per mapping, one upstream socket per client
@@ -32,23 +30,7 @@ type udpForwarder struct {
 	sessions map[string]*udpSession
 	closing  atomic.Bool
 	wg       sync.WaitGroup
-	conns    atomic.Int64
-	active   atomic.Int32
-	// bytesIn and bytesOut are the datagram bytes the rule moved, in from
-	// clients and back out to them. They live on the forwarder so a
-	// retarget — which keeps the socket — keeps the rule's totals, like
-	// conns.
-	bytesIn  atomic.Int64
-	bytesOut atomic.Int64
-	// lastClose, lastErrAt and lastErr say when the rule's latest session
-	// ended and, when the upstream could not be reached, why — unix
-	// nanoseconds, zero until the first one.
-	lastClose atomic.Int64
-	lastErrAt atomic.Int64
-	lastErr   atomic.Pointer[string]
-	// poke wakes whoever watches the rule's counters, nil when nobody
-	// does. It is called from the serving goroutines and never blocks.
-	poke func()
+	ruleTraffic
 }
 
 type udpSession struct {
@@ -67,10 +49,10 @@ func newUDPForwarder(listenAddr, upstream string, idle time.Duration, whitelist 
 		return nil, err
 	}
 	f := &udpForwarder{
-		conn:     conn,
-		idle:     idle,
-		poke:     poke,
-		sessions: map[string]*udpSession{},
+		conn:        conn,
+		idle:        idle,
+		ruleTraffic: ruleTraffic{poke: poke},
+		sessions:    map[string]*udpSession{},
 	}
 	f.whitelist.Store(&whitelist)
 	f.upstream.Store(&upstream)
@@ -102,22 +84,6 @@ func (f *udpForwarder) target() string { return *f.upstream.Load() }
 // sessions: their sockets still lead to the same upstream.
 func (f *udpForwarder) setWhitelist(list []*net.IPNet) { f.whitelist.Store(&list) }
 
-func (f *udpForwarder) key() ruleKey {
-	return ruleKey{proto: model.UDP, listen: f.conn.LocalAddr().String(), upstream: f.target()}
-}
-
-func (f *udpForwarder) stats(string) ruleStats {
-	return ruleStats{
-		connections: f.conns.Load(),
-		active:      int(f.active.Load()),
-		bytesIn:     f.bytesIn.Load(),
-		bytesOut:    f.bytesOut.Load(),
-		lastCloseAt: time.Unix(0, f.lastClose.Load()),
-		lastErrAt:   time.Unix(0, f.lastErrAt.Load()),
-		lastErr:     ptrValue(f.lastErr.Load()),
-	}
-}
-
 func (f *udpForwarder) readClients() {
 	defer f.wg.Done()
 	buf := make([]byte, 64<<10)
@@ -146,7 +112,7 @@ func (f *udpForwarder) readClients() {
 		}
 		// Only a datagram the upstream took counts: one dropped on a dead
 		// session moved nowhere.
-		f.bytesIn.Add(int64(n))
+		f.in.Add(int64(n))
 	}
 }
 
@@ -212,7 +178,7 @@ func (f *udpForwarder) readUpstream(s *udpSession, key string) {
 			return
 		}
 		// What left for the client is the rule's traffic out.
-		f.bytesOut.Add(int64(n))
+		f.out.Add(int64(n))
 	}
 }
 
@@ -259,18 +225,6 @@ func (f *udpForwarder) dropSessionByKey(key string) {
 		f.active.Add(-1)
 		f.lastClose.Store(time.Now().UnixNano())
 		f.wake()
-	}
-}
-
-func (f *udpForwarder) recordErr(msg string) {
-	f.lastErr.Store(&msg)
-	f.lastErrAt.Store(time.Now().UnixNano())
-	f.wake()
-}
-
-func (f *udpForwarder) wake() {
-	if f.poke != nil {
-		f.poke()
 	}
 }
 

@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/lianxin255/jumpboard/internal/testport"
 	"pgregory.net/rapid"
 )
 
@@ -82,7 +82,7 @@ func TestPropSaveButtonsAnswerOnlyWhenIdle(t *testing.T) {
 		}
 
 		a.OpenForm(nil)
-		a.SetForm(savableForm("第二条", propSparePort(t, firstPort)))
+		a.SetForm(savableForm("第二条", propSparePort(t)))
 		tt.Frame()
 		before := snapshotIDs(t, a)
 		clickFooter(t, tt, "应用配置")
@@ -140,27 +140,29 @@ func TestPropBusyFooterKeepsTheLayout(t *testing.T) {
 		tt.Frame()
 		idle := footerBoxes(t, tt)
 
-		pin := pinAction(t, a, "save", func() error { return nil })
-		tt.Frame()
-		busy := footerBoxes(t, tt)
-		for _, label := range []string{"保存", "应用配置"} {
-			footerButtonState(t, tt, label, true)
-		}
-		if !sameBoxes(idle, busy) {
-			t.Fatalf("%dx%d：忙碌改了底栏布局：可用态 %v，禁用态 %v", width, height, idle, busy)
-		}
-		panel, err := dialogPanel(tt)
-		if err != nil {
-			t.Fatalf("%dx%d：%v", width, height, err)
-		}
-		for i, label := range []string{"保存", "应用配置"} {
-			r := busy[i]
-			if r.X < panel.X-0.5 || r.Y < panel.Y-0.5 || r.X+r.W > panel.X+panel.W+0.5 || r.Y+r.H > panel.Y+panel.H+0.5 {
-				t.Fatalf("%dx%d：「%s」%v 不在对话框面板 %v 里", width, height, label, r, panel)
+		for _, action := range []string{"save", ""} {
+			pin := pinAction(t, a, action, func() error { return nil })
+			tt.Frame()
+			busy := footerBoxes(t, tt)
+			for _, label := range []string{"保存", "应用配置"} {
+				footerButtonState(t, tt, label, true)
 			}
+			if !sameBoxes(idle, busy) {
+				t.Fatalf("%dx%d：忙碌改了底栏布局：可用态 %v，禁用态 %v", width, height, idle, busy)
+			}
+			panel, err := dialogPanel(tt)
+			if err != nil {
+				t.Fatalf("%dx%d：%v", width, height, err)
+			}
+			for i, label := range []string{"保存", "应用配置"} {
+				r := busy[i]
+				if r.X < panel.X-0.5 || r.Y < panel.Y-0.5 || r.X+r.W > panel.X+panel.W+0.5 || r.Y+r.H > panel.Y+panel.H+0.5 {
+					t.Fatalf("%dx%d：「%s」%v 不在对话框面板 %v 里", width, height, label, r, panel)
+				}
+			}
+			pin.letGo()
+			a3Wait(t, tt, "上一项结束", func() bool { return !appBusy(a) })
 		}
-		pin.letGo()
-		a3Wait(t, tt, "上一项结束", func() bool { return !appBusy(a) })
 	})
 }
 
@@ -200,29 +202,14 @@ func savableForm(name string, port int) FormValues {
 
 // propSparePort 在临时端口范围之外找一个当下空闲的 TCP 端口并让出。系统会把临时范围内的
 // 端口分给出站连接：用 :0 要来的端口，让出之后、保存探测之前就可能被占，保存就因
-// 「端口已被其他程序占用」落空，属性也就跟着抖。
-func propSparePort(t *rapid.T, excluded ...int) int {
+// 「端口已被其他程序占用」落空，属性也就跟着抖。端口按轮转发放，连续两次取值不会相同。
+func propSparePort(t *rapid.T) int {
 	t.Helper()
-	for i := 0; i < 64; i++ {
-		port := rapid.IntRange(21000, 39999).Draw(t, "port")
-		used := false
-		for _, prior := range excluded {
-			if port == prior {
-				used = true
-				break
-			}
-		}
-		if used {
-			continue
-		}
-		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
-		if err == nil {
-			_ = l.Close()
-			return port
-		}
+	port, err := testport.TCP()
+	if err != nil {
+		t.Fatalf("找不到空闲端口：%v", err)
 	}
-	t.Fatalf("21000–39999 里找不到空闲端口")
-	return 0
+	return port
 }
 
 func appBusy(a *App) bool {

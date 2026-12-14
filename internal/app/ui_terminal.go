@@ -93,7 +93,7 @@ type tabSession struct {
 // scope here on purpose.
 func (v *View) terminalPage(c *ui.Context, t Tokens) {
 	a := v.App
-	mappings, _, _, _, _, _, _, _ := a.Snapshot()
+	mappings, _, _, _ := a.MappingState()
 	v.initTermOnce()
 
 	v.termMu.Lock()

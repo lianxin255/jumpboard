@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,7 +72,6 @@ type ChatSession struct {
 // ChatView is everything the chat page draws. It is a snapshot: the page
 // may mark and edit its copies freely, nothing it writes reaches the app.
 type ChatView struct {
-	Scene     string
 	Sessions  []ChatSession
 	Current   string // the open conversation; "" before the scene has one
 	Turns     []ChatTurn
@@ -102,7 +102,6 @@ func (a *App) AIChatView() ChatView {
 	defer a.mu.Unlock()
 	a.ensureChatSceneLocked()
 	v := ChatView{
-		Scene:     a.chatScene,
 		Current:   a.chatSession,
 		Partial:   a.chatPartial,
 		Busy:      a.chatBusy,
@@ -110,6 +109,7 @@ func (a *App) AIChatView() ChatView {
 		Drafts:    copyChatDrafts(a.chatDrafts),
 		Recovered: copyChatDrafts(a.chatRecovered),
 	}
+	v.Sessions = slices.Grow(v.Sessions, len(a.chatSessions))
 	for _, s := range a.chatSessions {
 		v.Sessions = append(v.Sessions, ChatSession{ID: s.ID, Title: s.Title, UpdatedAt: s.UpdatedAt})
 	}
@@ -177,7 +177,7 @@ func (a *App) ChatContextHasSummary() bool {
 // configured count, never above the client's own cap, minus the summary's
 // slot when a summary goes out. The caller holds a.mu.
 func (a *App) chatWindowLocked() (limit int, summary bool) {
-	limit = a.AIChatTurns()
+	limit = a.aiChatTurnsLocked()
 	if limit > ai.ChatTurnsMax {
 		limit = ai.ChatTurnsMax
 	}

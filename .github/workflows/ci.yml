@@ -12,9 +12,11 @@ jobs:
   test:
     name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # internal/app alone takes about half an hour under the race detector,
-    # past go test's 10-minute default and the old job limit.
-    timeout-minutes: 60
+    # Under the race detector the suite is a whole-run budget: on a Windows
+    # runner internal/store took 1516s and internal/app did not finish inside
+    # the 2400s the run was given, on macOS internal/app alone took 1793s. The
+    # per-test budget therefore has to cover the sum, not the package.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -37,8 +39,12 @@ jobs:
       - name: Vet every platform
         run: |
           go vet ./...
+      # The package tests run one at a time: internal/app alone asks for about
+      # forty minutes on a Windows runner, and running packages side by side
+      # pushed it past its own timeout with the rest of the suite competing
+      # for two cores.
       - name: Unit and end-to-end tests
-        run: go test ./... -race -count=1 -timeout 40m
+        run: go test ./... -race -count=1 -timeout 90m -p 1
       - name: Build the app
         run: |
           go build ./...

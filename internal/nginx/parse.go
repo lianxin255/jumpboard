@@ -8,6 +8,12 @@ import (
 	"github.com/lianxin255/jumpboard/internal/model"
 )
 
+type parsedServer struct {
+	model.Mapping
+	headers strings.Builder
+	extra   strings.Builder
+}
+
 // Parse reads the mappings out of a generated configuration.
 //
 // Snapshots hold nginx.conf text, and rolling one back has to restore the
@@ -17,16 +23,15 @@ import (
 func Parse(conf string) ([]model.Mapping, error) {
 	var (
 		out             []model.Mapping
-		current         *model.Mapping
+		current         *parsedServer
 		inHTTP          bool
-		inTLS           bool
 		depth           int
 		pendingName     string
 		redirect        bool
 		pendingRedirect bool
 	)
 
-	for _, raw := range strings.Split(conf, "\n") {
+	for raw := range strings.SplitSeq(conf, "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "# mapping: ") {
 			pendingName = strings.TrimSpace(strings.TrimPrefix(line, "# mapping: "))
@@ -43,18 +48,11 @@ func Parse(conf string) ([]model.Mapping, error) {
 			inHTTP = false
 			continue
 		case line == "server {":
-			m := model.Mapping{Enabled: true, ListenPath: "/", ProxyMode: model.ProxyStandard}
-			if pendingName != "" {
-				m.Name = pendingName
-				pendingName = ""
-			}
-			if pendingRedirect {
-				// The redirect block named the rule it belongs to.
-				m.RedirectHTTP = true
-				pendingRedirect = false
-			}
-			current = &m
-			inTLS, depth = false, 0
+			current = &parsedServer{Mapping: model.Mapping{
+				Enabled: true, ListenPath: "/", ProxyMode: model.ProxyStandard,
+				Name: pendingName, RedirectHTTP: pendingRedirect,
+			}}
+			pendingName, pendingRedirect, depth = "", false, 0
 			continue
 		case line == "}":
 			if current != nil && depth == 0 {
@@ -69,9 +67,11 @@ func Parse(conf string) ([]model.Mapping, error) {
 					current, redirect = nil, false
 					continue
 				}
-				finish(current, inHTTP)
+				current.ProxyHeaders = current.headers.String()
+				current.ExtraDirectives = current.extra.String()
+				finish(&current.Mapping)
 				if current.ListenPort != 0 {
-					out = append(out, *current)
+					out = append(out, current.Mapping)
 				}
 				current = nil
 				continue
@@ -103,7 +103,7 @@ func Parse(conf string) ([]model.Mapping, error) {
 		if current == nil {
 			continue
 		}
-		applyDirective(current, line, inHTTP, &inTLS)
+		current.applyDirective(line, inHTTP)
 	}
 	if current != nil {
 		return nil, fmt.Errorf("配置在最后一个 server 块中间结束")
@@ -116,21 +116,26 @@ func Parse(conf string) ([]model.Mapping, error) {
 // Whether the block sits in the http or the stream section decides what a
 // bare "listen 8080" means: an HTTP server in one, a TCP forward in the
 // other, exactly as nginx reads it.
-func applyDirective(m *model.Mapping, line string, inHTTP bool, inTLS *bool) {
+func (m *parsedServer) applyDirective(line string, inHTTP bool) {
 	field := strings.TrimSuffix(line, ";")
-	parts := strings.Fields(field)
-	if len(parts) < 2 {
-		if field == "" {
-			return
+	var parts [3]string
+	count := 0
+	for part := range strings.FieldsSeq(field) {
+		parts[count] = part
+		count++
+		if count == len(parts) {
+			break
 		}
+	}
+	if count < 2 {
 		return
 	}
 	switch parts[0] {
 	case "listen":
-		if len(parts) >= 3 && parts[2] == "ssl" {
+		switch parts[2] {
+		case "ssl":
 			m.Protocol = model.HTTPS
-			*inTLS = true
-		} else if len(parts) >= 3 && parts[2] == "udp" {
+		case "udp":
 			m.Protocol = model.UDP
 		}
 		m.ListenPort = atoiOr(parts[1], 0)
@@ -142,35 +147,31 @@ func applyDirective(m *model.Mapping, line string, inHTTP bool, inTLS *bool) {
 			}
 		}
 	case "server_name":
-		if len(parts) >= 2 {
-			m.ServerNames = strings.Join(parts[1:], " ")
-		}
+		m.ServerNames = strings.Join(strings.Fields(field)[1:], " ")
 	case "ssl_certificate":
 		m.TLSCertPath = parts[1]
 	case "ssl_certificate_key":
 		m.TLSKeyPath = parts[1]
 	case "proxy_pass":
-		readProxyPass(m, parts[1])
-		m.Enabled = true
-		if m.Protocol == "" {
-			m.Protocol = model.HTTP
-		}
+		readProxyPass(&m.Mapping, parts[1])
 	case "proxy_set_header":
-		if m.ProxyHeaders != "" {
-			m.ProxyHeaders += "\n"
-		}
-		m.ProxyHeaders += field + ";"
+		writeParsedDirective(&m.headers, field)
 	case "proxy_timeout", "proxy_connect_timeout", "proxy_read_timeout", "proxy_http_version", "proxy_buffering":
-		if m.ExtraDirectives != "" {
-			m.ExtraDirectives += "\n"
-		}
-		m.ExtraDirectives += field + ";"
+		writeParsedDirective(&m.extra, field)
 	}
 	// A block in the http section is an HTTP server even before its
 	// proxy_pass says so.
 	if m.Protocol == "" && inHTTP {
 		m.Protocol = model.HTTP
 	}
+}
+
+func writeParsedDirective(dst *strings.Builder, field string) {
+	if dst.Len() != 0 {
+		dst.WriteByte('\n')
+	}
+	dst.WriteString(field)
+	dst.WriteByte(';')
 }
 
 // readProxyPass reads the upstream out of a proxy_pass value.
@@ -211,7 +212,7 @@ func atoiOr(s string, def int) int {
 }
 
 // finish fills what a parsed block leaves open.
-func finish(m *model.Mapping, inHTTP bool) {
+func finish(m *model.Mapping) {
 	if m.ListenPort == 0 && (m.Protocol == model.HTTP || m.Protocol == model.HTTPS) {
 		if m.Protocol == model.HTTPS {
 			m.ListenPort = 443
@@ -225,16 +226,7 @@ func finish(m *model.Mapping, inHTTP bool) {
 	if m.Name == "" {
 		m.Name = m.ServerNames
 		if m.Name == "" {
-			m.Name = listenSuffix(m.ListenPort)
+			m.Name = ":" + strconv.Itoa(m.ListenPort)
 		}
 	}
-	if !m.Protocol.IsStream() && m.ListenPath == "" {
-		m.ListenPath = "/"
-	}
-	if m.ProxyMode == "" {
-		m.ProxyMode = model.ProxyStandard
-	}
 }
-
-// listenSuffix names a rule after its port, for a block with no other name.
-func listenSuffix(port int) string { return ":" + strconv.Itoa(port) }

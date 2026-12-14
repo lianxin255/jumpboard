@@ -267,35 +267,22 @@ func mapHeader(name string) []string {
 	return []string{"  # mapping: " + sanitize(name), "  server {"}
 }
 
-// renderTCP renders a stream server forwarding a TCP port.
-func renderTCP(m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
+// renderStream writes one TCP or UDP server.
+func renderStream(m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
 	listen := safePort(m.ListenPort)
 	if listen == 0 {
 		return nil
 	}
-	out := mapHeader(m.Name)
-	out = append(out,
-		fmt.Sprintf("    listen %d;", listen))
-	out = append(out, renderWhitelist(whitelist, "    ")...)
-	out = append(out, fmt.Sprintf("    proxy_pass %s:%d;", sanitize(m.UpstreamHost), m.UpstreamPort))
-	out = append(out, renderExtra(m.Name, m.ExtraDirectives, "    ", dropped)...)
-	out = append(out, "  }")
-	return out
-}
-
-// renderUDP renders a stream server forwarding a UDP port.
-func renderUDP(m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
-	listen := safePort(m.ListenPort)
-	if listen == 0 {
-		return nil
+	suffix := ""
+	if m.Protocol == model.UDP {
+		suffix = " udp"
 	}
 	out := mapHeader(m.Name)
-	out = append(out, fmt.Sprintf("    listen %d udp;", listen))
+	out = append(out, fmt.Sprintf("    listen %d%s;", listen, suffix))
 	out = append(out, renderWhitelist(whitelist, "    ")...)
 	out = append(out, fmt.Sprintf("    proxy_pass %s:%d;", sanitize(m.UpstreamHost), m.UpstreamPort))
 	out = append(out, renderExtra(m.Name, m.ExtraDirectives, "    ", dropped)...)
-	out = append(out, "  }")
-	return out
+	return append(out, "  }")
 }
 
 // renderHTTP renders a plain HTTP reverse proxy.
@@ -304,30 +291,16 @@ func renderHTTP(m model.Mapping, whitelist []string, dropped *[]Dropped) []strin
 	if port == 0 {
 		port = 80
 	}
-	path := sanitize(m.ListenPath)
-	if path == "" {
-		path = "/"
-	}
 	out := mapHeader(m.Name)
 	out = append(out, fmt.Sprintf("    listen %d;", port))
 	if names := sanitize(m.ServerNames); names != "" {
 		out = append(out, "    server_name "+names+";")
 	}
-	out = append(out, "    location "+path+" {")
-	out = append(out, renderWhitelist(whitelist, "      ")...)
-	out = append(out, renderProxyPass(m, path, "      "))
-	out = append(out, renderProxyDirectives(m, "      ")...)
-	out = append(out, renderExtra(m.Name, m.ExtraDirectives, "      ", dropped)...)
-	out = append(out, "    }", "  }")
-	return out
+	return appendLocation(out, m, whitelist, dropped)
 }
 
 // renderHTTPS renders a TLS reverse proxy, with an optional HTTP redirect.
 func renderHTTPS(m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
-	path := sanitize(m.ListenPath)
-	if path == "" {
-		path = "/"
-	}
 	names := sanitize(m.ServerNames)
 
 	var out []string
@@ -357,13 +330,21 @@ func renderHTTPS(m model.Mapping, whitelist []string, dropped *[]Dropped) []stri
 	if m.TLSKeyPath != "" {
 		out = append(out, "    ssl_certificate_key "+sanitize(m.TLSKeyPath)+";")
 	}
+	return appendLocation(out, m, whitelist, dropped)
+}
+
+// appendLocation completes the proxy server shared by HTTP and HTTPS.
+func appendLocation(out []string, m model.Mapping, whitelist []string, dropped *[]Dropped) []string {
+	path := sanitize(m.ListenPath)
+	if path == "" {
+		path = "/"
+	}
 	out = append(out, "    location "+path+" {")
 	out = append(out, renderWhitelist(whitelist, "      ")...)
 	out = append(out, renderProxyPass(m, path, "      "))
 	out = append(out, renderProxyDirectives(m, "      ")...)
 	out = append(out, renderExtra(m.Name, m.ExtraDirectives, "      ", dropped)...)
-	out = append(out, "    }", "  }")
-	return out
+	return append(out, "    }", "  }")
 }
 
 // Generate builds a complete nginx.conf for the enabled mappings.
@@ -457,10 +438,10 @@ func GenerateReport(mappings []model.Mapping, opts GenOptions) (string, []Droppe
 			"  access_log logs/stream_access.log stream;",
 		)
 		for _, m := range tcp {
-			lines = append(lines, renderTCP(m, opts.WhitelistIPs, &dropped)...)
+			lines = append(lines, renderStream(m, opts.WhitelistIPs, &dropped)...)
 		}
 		for _, m := range udp {
-			lines = append(lines, renderUDP(m, opts.WhitelistIPs, &dropped)...)
+			lines = append(lines, renderStream(m, opts.WhitelistIPs, &dropped)...)
 		}
 		lines = append(lines, "}", "")
 	}

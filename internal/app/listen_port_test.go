@@ -255,12 +255,7 @@ func TestAIFilterIsToldThePortARuleListensOn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	g := newFilterGateway(`{"ids":[],"rationale":"无"}`)
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
+	g := serveAIReply(t, a, `{"ids":[],"rationale":"无"}`)
 	if err := a.AskAIFilter("监听 80 或 443 的规则"); err != nil {
 		t.Fatalf("AskAIFilter: %v", err)
 	}

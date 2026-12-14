@@ -15,7 +15,7 @@ func (a *App) RunBackground(fn func() error) {
 // action is refused while one is running, including from another page, so
 // an apply and a stop cannot race because two buttons looked independent.
 func (a *App) RunAction(action string, fn func() error) {
-	a.runBackground(action, fn, true)
+	a.runBackground(action, fn, true, nil)
 }
 
 // runBackground carries the optional action name. Confirmations call it
@@ -34,18 +34,27 @@ func (a *App) trackBackground() bool {
 	return true
 }
 
-func (a *App) runBackground(action string, fn func() error, guard bool) {
+// runBackground starts a task when the guard allows it. undo names the exact
+// offer whose button was clicked: a busy refusal keeps that same offer alive
+// instead of consuming it, while an idle start clears it before the work
+// begins so one button cannot run the same undo twice.
+func (a *App) runBackground(action string, fn func() error, guard bool, undo *UndoAction) {
 	if !a.trackBackground() {
 		return
 	}
 	a.mu.Lock()
+	if undo != nil && a.status.Undo != undo {
+		a.mu.Unlock()
+		a.bg.Done()
+		return
+	}
 	if guard && a.busy {
 		closing := a.closing
 		// 丢掉的这一次要说出来：静默丢弃看起来就是「改了没用」。状态在锁内落账，
 		// 和忙碌判定连成一步，首任务随后收尾写下的结果不会反过来被这条迟到的
 		// 拒绝盖掉。
 		if !closing {
-			a.status = Status{Text: refusedText(action), At: time.Now()}
+			a.status = Status{Text: refusedText(action), At: time.Now(), Undo: undo}
 		}
 		a.mu.Unlock()
 		if !closing {
@@ -54,6 +63,9 @@ func (a *App) runBackground(action string, fn func() error, guard bool) {
 		}
 		a.bg.Done()
 		return
+	}
+	if undo != nil {
+		a.status.Undo = nil
 	}
 	a.busy, a.busyAction = true, action
 	a.mu.Unlock()
@@ -90,6 +102,8 @@ func (a *App) runBackground(action string, fn func() error, guard bool) {
 func refusedText(action string) string {
 	step := "这一步"
 	switch action {
+	case "undo":
+		step = "「撤销」"
 	case "check":
 		step = "「预检」"
 	case "apply":

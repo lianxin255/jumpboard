@@ -2,8 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -504,5 +506,101 @@ func TestLegacyConversationAdopted(t *testing.T) {
 	}
 	if v = a.AIChatView(); len(v.Sessions) != 1 || len(v.Turns) != 5 {
 		t.Fatalf("talking must stay in the adopted conversation: %+v turns %d", v.Sessions, len(v.Turns))
+	}
+}
+
+// 已导入的草稿在重开会话后仍应只读，再点导入也不能新增映射。
+func TestPropReopeningImportedDraftsKeepsTheSameMappings(t *testing.T) {
+	for count := 1; count <= 5; count++ {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			a := newTestApp(t)
+			ports := make(map[int]bool)
+			var items []string
+			for len(items) < count {
+				port := sparePort(t)
+				if ports[port] {
+					continue
+				}
+				ports[port] = true
+				items = append(items, fmt.Sprintf(`{"name":"rule-%d","protocol":"tcp","listenPort":%d,"upstreamHost":"127.0.0.1","upstreamPort":8000}`, len(items), port))
+			}
+			reply := "{\"drafts\":[" + strings.Join(items, ",") + "]}"
+			serveChat(t, a, &chatGateway{reply: "```json\n" + reply + "\n```"})
+			if err := a.RunChatSync("生成规则"); err != nil {
+				t.Fatal(err)
+			}
+			initial := a.AIChatView()
+			scene := a.ActiveWorkspace()
+			if len(initial.Drafts) != count {
+				t.Fatalf("got %d pending drafts, want %d", len(initial.Drafts), count)
+			}
+			// A free-port probe cannot reserve the port until ImportChatDrafts
+			// binds it. Another test process can win that race, so retry the
+			// still-pending set on fresh ports without weakening the assertions
+			// about what a successful import writes.
+			for attempt := 0; ; attempt++ {
+				err := a.ImportChatDrafts()
+				if err == nil {
+					break
+				}
+				// Keep the retry loop bounded, but leave enough room for the
+				// unavoidable probe-then-bind race on a busy machine. A
+				// retry only changes the still-pending draft ports; every
+				// assertion about the successful import remains unchanged.
+				if attempt == 20 || !strings.Contains(err.Error(), "监听端口不可用") {
+					t.Fatal(err)
+				}
+				for _, d := range a.AIChatView().Drafts {
+					var port int
+					for port == 0 || ports[port] {
+						port = sparePort(t)
+					}
+					ports[port] = true
+					target := fmt.Sprintf("%s:%d", d.Mapping.UpstreamHost, d.Mapping.UpstreamPort)
+					if errs, err := a.UpdateChatDraft(d.ID, d.Mapping.Name, port, target); err != nil || len(errs) != 0 {
+						t.Fatalf("retry draft %d on port %d: errors=%v, err=%v", d.ID, port, errs, err)
+					}
+				}
+			}
+			rows := func() []model.Mapping {
+				t.Helper()
+				ms, err := a.Store.ListMappings(scene)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return ms
+			}
+			before := rows()
+			if len(before) != count {
+				t.Fatalf("first import wrote %d mappings, want %d", len(before), count)
+			}
+			a.NewChatSession()
+			if a.AIChatView().Current == initial.Current {
+				t.Fatal("session did not switch")
+			}
+			a.SelectChatSession(initial.Current)
+			reopened := a.AIChatView()
+			if reopened.Current != initial.Current {
+				t.Fatal("session did not reopen")
+			}
+			if len(reopened.Drafts) != 0 {
+				t.Errorf("%d imported drafts pending after reopen", len(reopened.Drafts))
+			}
+			history, err := a.Store.ListAIChatDrafts(scene, initial.Current)
+			if err != nil || len(history) != count {
+				t.Fatalf("stored drafts=%d, err=%v", len(history), err)
+			}
+			for i, d := range history {
+				if d.ID != initial.Drafts[i].ID || d.State != ChatDraftImported {
+					t.Errorf("draft %d after reopen: id=%d state=%s", i, d.ID, d.State)
+				}
+			}
+			if err := a.ImportChatDrafts(); err == nil {
+				t.Error("second import reported success")
+			}
+			if after := rows(); !slices.Equal(before, after) {
+				t.Errorf("second attempt changed mappings: before=%d after=%d", len(before), len(after))
+			}
+		})
 	}
 }

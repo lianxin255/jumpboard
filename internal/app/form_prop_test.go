@@ -2,6 +2,8 @@ package app
 
 import (
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -142,16 +144,38 @@ func TestPropFormRoundTripKeepsTheRule(t *testing.T) {
 func TestPropGroupIsTrimmedAndCapped(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		f := propForm(t)
-		f.Group = rapid.StringN(0, 80, 120).Draw(t, "group")
-		m, _, ok := f.Validate()
-		if !ok {
-			return
+		group := rapid.OneOf(rapid.StringN(0, 80, 120), rapid.StringMatching("[甲é🙂a]{49,52}")).Draw(t, "group")
+		f.Group = "　" + group + "\t"
+		want := []rune(strings.TrimSpace(group))
+		if len(want) > 50 {
+			want = want[:50]
 		}
-		if m.Group != sanitizeGroup(f.Group) {
-			t.Fatalf("group %q became %q, want %q", f.Group, m.Group, sanitizeGroup(f.Group))
+		m, errs, ok := f.Validate()
+		if !ok || m.Group != string(want) {
+			t.Fatalf("group %q: got %q, want %q (errors: %v)", f.Group, m.Group, string(want), errs)
 		}
-		if len([]rune(m.Group)) > 50 {
-			t.Fatalf("group %q is longer than fifty runes", m.Group)
+	})
+}
+
+// Compare the text-field contract with the standard unsigned 16-bit parser.
+// TCP requires an explicit port in both fields; web defaults are tested separately.
+func TestPropTCPFormPortsMatchUnsignedDecimal(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		value := rapid.OneOf(
+			rapid.SampledFrom([]string{"0", "1", "65535", "65536", "1000001", "9000.5", "+1", "１"}),
+			rapid.StringMatching("[0-9]{1,80}"),
+			rapid.String(),
+		).Draw(t, "value")
+		raw := "\t" + strings.Repeat("0", rapid.IntRange(0, 128).Draw(t, "padding")) + value + " "
+		want, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 16)
+		valid := err == nil && want != 0
+		f := FormValues{Name: "port check", Protocol: ProtocolLabel(model.TCP), UpstreamHost: "127.0.0.1", ListenPort: raw, UpstreamPort: raw}
+		m, errs, ok := f.Validate()
+		if ok != valid || (errs["ListenPort"] == "") != valid || (errs["UpstreamPort"] == "") != valid {
+			t.Fatalf("port %q: expected valid=%v, got ok=%v errors=%v", raw, valid, ok, errs)
+		}
+		if valid && (m.ListenPort != int(want) || m.UpstreamPort != int(want)) {
+			t.Fatalf("port %q: expected %d, got listen=%d upstream=%d", raw, want, m.ListenPort, m.UpstreamPort)
 		}
 	})
 }

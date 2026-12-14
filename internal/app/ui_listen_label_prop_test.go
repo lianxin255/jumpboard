@@ -59,3 +59,39 @@ func TestPropListenLabelSaysThePortOrThatThereIsNone(t *testing.T) {
 		}
 	})
 }
+
+func TestPropCopyAddressPreservesClipboardOnMissingStreamPort(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		m := propMapping(t)
+		port := m.ListenPort
+		if port == 0 {
+			switch m.Protocol {
+			case model.HTTPS:
+				port = 443
+			case model.HTTP:
+				port = 80
+			default:
+				port = rapid.IntRange(1, 65535).Draw(t, "previousPort")
+				m.ListenPort = port
+			}
+		}
+		host := m.ServerNames
+		if host == "" {
+			host = "本机"
+		}
+		want := fmt.Sprintf("%s:%d", host, port)
+		var writes []string
+		a := &App{Clipboard: func(value string) { writes = append(writes, value) }}
+		if err := a.CopyAddress(m); err != nil {
+			t.Fatal(err)
+		}
+		m.Protocol = rapid.SampledFrom([]model.Protocol{model.TCP, model.UDP}).Draw(t, "missingPortProtocol")
+		m.ListenPort = 0
+		if err := a.CopyAddress(m); err == nil {
+			t.Fatalf("copied an address for %s without a port: %q", m.Protocol, writes)
+		}
+		if len(writes) != 1 || writes[0] != want || a.Copied() != want {
+			t.Fatalf("clipboard writes=%q, last copy=%q, want only %q", writes, a.Copied(), want)
+		}
+	})
+}

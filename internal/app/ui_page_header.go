@@ -51,16 +51,17 @@ func (v *View) pageSpecFor() pageSpec {
 		return pageSpec{icon: icons.Settings, title: "设置",
 			subtitle: "AI 配置、外观、访问控制与数据管理"}
 	default:
-		mappings, _, _, _, _, _, _, _ := a.Snapshot()
-		sub := "把内网服务端口从这台机器转出去"
-		if len(mappings) > 0 {
-			enabled := 0
-			for _, m := range mappings {
-				if m.Enabled {
-					enabled++
-				}
+		a.mu.Lock()
+		total, enabled := len(a.mappings), 0
+		for i := range a.mappings {
+			if a.mappings[i].Enabled {
+				enabled++
 			}
-			sub = uiCountLine(len(mappings), enabled)
+		}
+		a.mu.Unlock()
+		sub := "把内网服务端口从这台机器转出去"
+		if total > 0 {
+			sub = uiCountLine(total, enabled)
 		}
 		return pageSpec{icon: icons.Relay, title: "映射", subtitle: sub, apply: true}
 	}
@@ -79,7 +80,9 @@ func uiCountLine(total, enabled int) string {
 func (v *View) windowHeader(c *ui.Context, t Tokens, trailing func(c *ui.Context, t Tokens)) {
 	a := v.App
 	spec := v.pageSpecFor()
-	_, _, _, _, engine, _, busy, _ := a.Snapshot()
+	a.mu.Lock()
+	engine, busy := a.engine, a.busy
+	a.mu.Unlock()
 
 	// The window's own controls sit in a band along one edge: the traffic
 	// lights on the left on macOS, the minimise/maximise/close set on the
@@ -134,7 +137,9 @@ func (v *View) windowHeader(c *ui.Context, t Tokens, trailing func(c *ui.Context
 // rail's foot, where it has always been; this states, it does not act.
 func (v *View) headerStatus(c *ui.Context, t Tokens, engine string, busy bool) {
 	a := v.App
-	rules := a.RuleStatus()
+	a.mu.Lock()
+	rules := a.ruleStatus
+	a.mu.Unlock()
 	listening, conns := 0, int64(0)
 	for _, r := range rules {
 		if r.Listening {

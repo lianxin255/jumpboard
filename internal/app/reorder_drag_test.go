@@ -1,23 +1,12 @@
 package app
 
 import (
-	"net"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lianxin255/jumpboard/internal/model"
 )
-
-// freeTCPPort asks the system for a port nothing holds.
-func freeTCPPort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
 
 // seedRules puts count named rules in the store, in the order given, and
 // returns their ids in that order.
@@ -27,41 +16,32 @@ func seedRules(t *testing.T, a *App, names ...string) []string {
 	for _, name := range names {
 		m := model.Mapping{
 			Name: name, Protocol: model.TCP, Enabled: true,
-			ListenPort: freeTCPPort(t), UpstreamHost: "127.0.0.1", UpstreamPort: 1,
+			ListenPort: sparePort(t), UpstreamHost: "127.0.0.1", UpstreamPort: 1,
 		}
-		if _, err := a.Store.CreateMapping(a.ActiveWorkspace(), m); err != nil {
-			t.Fatal(err)
-		}
-		got, err := a.Store.ListMappings(a.ActiveWorkspace())
+		created, err := a.Store.CreateMapping(a.ActiveWorkspace(), m)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, g := range got {
-			if g.Name == name {
-				ids = append(ids, g.ID)
-				break
-			}
-		}
+		ids = append(ids, created.ID)
 	}
 	return ids
 }
 
-// order reads the store's ordering, by name for readable failures.
-func order(t *testing.T, a *App) []string {
+func assertRuleOrder(t *testing.T, a *App, names []string, want ...string) {
 	t.Helper()
-	ids, err := a.Store.MappingIDs(a.ActiveWorkspace())
+	got, err := a.Store.MappingIDs(a.ActiveWorkspace())
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := make([]string, 0, len(ids))
-	for _, id := range ids {
-		m, err := a.Store.GetMapping(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, m.Name)
+	if !slices.Equal(got, want) {
+		t.Fatalf("stored IDs = %v, want %v", got, want)
 	}
-	return names
+	for i, id := range got {
+		m, err := a.Store.GetMapping(id)
+		if err != nil || m.Name != names[i] {
+			t.Fatalf("row %d: got name %q, want %q (err=%v)", i, m.Name, names[i], err)
+		}
+	}
 }
 
 // TestReorderFilteredMappingsWholeList is the plain drag: the table shows
@@ -73,9 +53,7 @@ func TestReorderFilteredMappingsWholeList(t *testing.T) {
 	if err := a.ReorderFilteredMappings([]string{ids[2], ids[0], ids[1]}); err != nil {
 		t.Fatal(err)
 	}
-	if got := order(t, a); got[0] != "三号" || got[1] != "一号" || got[2] != "二号" {
-		t.Fatalf("order = %v", got)
-	}
+	assertRuleOrder(t, a, []string{"三号", "一号", "二号"}, ids[2], ids[0], ids[1])
 	if a.Dirty() {
 		t.Error("a drag must not mark the configuration dirty")
 	}
@@ -85,15 +63,17 @@ func TestReorderFilteredMappingsWholeList(t *testing.T) {
 // rows the drag could not see keep their slots, and the shown ones take
 // the shown slots in the order the drag left them.
 func TestReorderFilteredMappingsUnderFilter(t *testing.T) {
-	a := newTestApp(t)
-	ids := seedRules(t, a, "甲", "乙", "丙")
-	// The table showed 甲 and 丙 (乙 filtered out) and the drag put 丙
-	// first among them.
-	if err := a.ReorderFilteredMappings([]string{ids[2], ids[0]}); err != nil {
-		t.Fatal(err)
-	}
-	if got := order(t, a); got[0] != "丙" || got[1] != "乙" || got[2] != "甲" {
-		t.Fatalf("order = %v, want 丙 乙 甲", got)
+	// 三行的五种同名关系都应产生相同的按 ID 排序结果。
+	for _, names := range [][]string{{"甲", "乙", "丙"}, {"甲", "甲", "丙"}, {"甲", "乙", "甲"}, {"甲", "乙", "乙"}, {"甲", "甲", "甲"}} {
+		t.Run(strings.Join(names, "-"), func(t *testing.T) {
+			a := newTestApp(t)
+			ids := seedRules(t, a, names...)
+			assertRuleOrder(t, a, names, ids...)
+			if err := a.ReorderFilteredMappings([]string{ids[2], ids[0]}); err != nil {
+				t.Fatal(err)
+			}
+			assertRuleOrder(t, a, []string{names[2], names[1], names[0]}, ids[2], ids[1], ids[0])
+		})
 	}
 }
 
@@ -105,9 +85,7 @@ func TestReorderFilteredMappingsRefusesStale(t *testing.T) {
 	if err := a.ReorderFilteredMappings([]string{ids[0], "不存在的"}); err == nil {
 		t.Fatal("a stale list should be refused")
 	}
-	if got := order(t, a); got[0] != "一号" || got[1] != "二号" {
-		t.Fatalf("a refused drag must not touch the order: %v", got)
-	}
+	assertRuleOrder(t, a, []string{"一号", "二号"}, ids...)
 }
 
 // TestReorderFilteredMappingsMovesSeveral is the multi-select drag: rows
@@ -121,10 +99,7 @@ func TestReorderFilteredMappingsMovesSeveral(t *testing.T) {
 	if err := a.ReorderFilteredMappings([]string{ids[2], ids[0], ids[4]}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"丙", "乙", "甲", "丁", "戊"}
-	if got := order(t, a); !slices.Equal(got, want) {
-		t.Fatalf("order = %v, want %v", got, want)
-	}
+	assertRuleOrder(t, a, []string{"丙", "乙", "甲", "丁", "戊"}, ids[2], ids[1], ids[0], ids[3], ids[4])
 	if a.Dirty() {
 		t.Error("a drag must not mark the configuration dirty")
 	}

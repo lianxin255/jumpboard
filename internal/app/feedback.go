@@ -68,17 +68,14 @@ func (a *App) setStatusUndoable(text string, undo *UndoAction) {
 	a.mu.Unlock()
 }
 
-// UndoStatus runs the undo the current toast offers, if any, and clears it so
-// the same change cannot be put back twice.
-func (a *App) UndoStatus() {
-	a.mu.Lock()
-	undo := a.status.Undo
-	a.status.Undo = nil
-	a.mu.Unlock()
+// undo starts the offer the user clicked. A busy app keeps the offer in the
+// refusal toast: the work it would put back is still waiting, and the same
+// button must be available once the foreground task ends.
+func (a *App) undo(undo *UndoAction) {
 	if undo == nil || undo.Run == nil {
 		return
 	}
-	a.RunBackground(undo.Run)
+	a.runBackground("undo", undo.Run, true, undo)
 }
 
 // Info shows a success toast.

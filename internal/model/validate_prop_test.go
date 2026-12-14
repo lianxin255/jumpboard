@@ -122,6 +122,19 @@ func TestPropValidIPOrCIDRAcceptsDottedQuads(t *testing.T) {
 	})
 }
 
+// Historical whitelist entries allow leading zeroes in the decimal mask.
+func TestPropPaddedIPv4MaskKeepsItsValue(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		addr := drawQuad(t)
+		bits := rapid.IntRange(0, 255).Draw(t, "mask")
+		padding := strings.Repeat("0", rapid.IntRange(1, 80).Draw(t, "padding"))
+		s := addr + "/" + padding + strconv.Itoa(bits)
+		if got, want := ValidIPOrCIDR(s), bits > 0 && bits <= 32; got != want {
+			t.Fatalf("ValidIPOrCIDR(%q) = %v, want %v", s, got, want)
+		}
+	})
+}
+
 func TestPropValidIPOrCIDRRejectsWhatWouldWeakenTheWhitelist(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		quad := drawQuad(t)
@@ -210,6 +223,26 @@ func TestPropValidPortIsTheUsableRange(t *testing.T) {
 		p := rapid.IntRange(-70000, 70000).Draw(t, "p")
 		if got, want := ValidPort(p), p >= 1 && p <= 65535; got != want {
 			t.Fatalf("ValidPort(%d) = %v, want %v", p, got, want)
+		}
+	})
+}
+
+func TestPropLimitRunesMatchesDecodedPrefix(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		input := string(rapid.SliceOf(rapid.Byte()).Draw(t, "left")) +
+			rapid.SampledFrom([]string{"", "ab", "片段", "🎵", "e\u0301"}).Draw(t, "middle") +
+			string(rapid.SliceOf(rapid.Byte()).Draw(t, "right"))
+		runes := []rune(input)
+		limit := rapid.IntRange(-1, len(runes)+2).Draw(t, "limit")
+		suffix := rapid.SampledFrom([]string{"", "…"}).Draw(t, "suffix")
+		want := input
+		if limit <= 0 {
+			want = ""
+		} else if len(runes) > limit {
+			want = string(runes[:limit]) + suffix
+		}
+		if got := LimitRunes(input, limit, suffix); got != want {
+			t.Fatalf("LimitRunes(%q, %d, %q) = %q, want %q", input, limit, suffix, got, want)
 		}
 	})
 }

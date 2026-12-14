@@ -2,15 +2,15 @@ package app
 
 import (
 	"github.com/egoist/mygo/ui"
-	"github.com/lianxin255/jumpboard/internal/model"
 )
 
 // mappingsPage draws the forwarding rules.
 func (v *View) mappingsPage(c *ui.Context, t Tokens) {
 	a := v.App
-	mappings, _, _, _, _, _, busy, _ := a.Snapshot()
+	mappings, generation := a.mappingSet()
+	busy := a.Busy()
 
-	groups := distinctGroups(mappings)
+	groups := v.tableGroups(mappings, generation)
 	// A selected group can vanish: its rule edited into another group, or
 	// deleted outright. The chip row would no longer show the group, so
 	// the filter would quietly match nothing — the view follows the data
@@ -25,31 +25,22 @@ func (v *View) mappingsPage(c *ui.Context, t Tokens) {
 		}
 	}
 
-	filtered := filterMappings(mappings, v.query, v.filter, v.groupFilter)
+	filtered := v.tableRows(mappings, generation)
 	// The AI filter narrows what the search left: once one has landed —
 	// its query is set, which is the flag, so "matched nothing" stays a
 	// filter too — only the rows it named stay, possibly none, which the
 	// empty-state card below explains. While the ask is out the table is
 	// unfiltered: guessing rows the model has not named yet would only
 	// flicker.
-	if _, _, aiQuery, _, aiIDs := a.AIFilterState(); aiQuery != "" {
-		kept := make([]model.Mapping, 0, len(filtered))
-		for _, m := range filtered {
-			if aiIDs[m.ID] {
-				kept = append(kept, m)
-			}
-		}
-		filtered = kept
+	if _, _, aiQuery, _, aiIDs, aiGeneration := a.aiFilter(); aiQuery != "" {
+		filtered = v.aiNarrowed(filtered, aiIDs, aiGeneration)
 	}
 	// Rows the store no longer holds leave the choice. A delete runs on a
 	// background goroutine, which must not touch the frame's own state,
 	// so the frame that first sees the rows gone drops their ids — a
 	// row's own delete, a batch, and a wipe all land here.
 	if v.chosen.Len() > 0 {
-		live := make(map[string]bool, len(mappings))
-		for _, m := range mappings {
-			live[m.ID] = true
-		}
+		live := v.liveMappingIDs(mappings, generation)
 		for id := range v.chosen.All() {
 			if !live[id] {
 				v.chosen.Remove(id)
@@ -106,8 +97,10 @@ func (v *View) mappingsPage(c *ui.Context, t Tokens) {
 			// The AI's doors sit on the quiet right edge of the filter row:
 			// a first run can ask for its first rules in one sentence even
 			// with no rules yet.
-			v.aiEntry(c, t)
-			v.aiFilterBar(c, t)
+			if a.AIReady() {
+				v.aiEntry(c)
+				v.aiFilterBar(c, t)
+			}
 		})
 		// The group chips: one row of their own, under the filters they
 		// narrow — the plan's placement, and the one that keeps a long
@@ -137,7 +130,7 @@ func (v *View) mappingsPage(c *ui.Context, t Tokens) {
 				v.filterEmpty(c, t)
 				ui.Box(c).FillWidth().Shrink(0).Padding(8, 14).
 					BorderWidth(0, 1, 0, 0).BorderColor(t.Hair).Children(func() {
-					v.batchBar(c, t, filtered, busy)
+					v.batchBar(c, t, filtered, nil, busy)
 				})
 			})
 			return
@@ -244,7 +237,7 @@ func (v *View) mappingsPage(c *ui.Context, t Tokens) {
 			}).Grow(1)
 			ui.Box(c).FillWidth().Shrink(0).Padding(8, 14).
 				BorderWidth(0, 1, 0, 0).BorderColor(t.Hair).Children(func() {
-				v.batchBar(c, t, filtered, busy)
+				v.batchBar(c, t, filtered, chosenFiltered, busy)
 			})
 		})
 	})

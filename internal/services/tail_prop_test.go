@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,7 @@ func tailOracle(t *rapid.T, data []byte, n int) []string {
 	if n <= 0 || len(data) == 0 {
 		return nil
 	}
+	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
@@ -78,6 +80,9 @@ func drawLog(t *rapid.T) []byte {
 			body = rapid.StringN(1, 200, 400).Draw(t, "medium")
 		}
 		b.WriteString(body)
+		if rapid.Bool().Draw(t, "CRLF") {
+			b.WriteByte('\r')
+		}
 		b.WriteByte('\n')
 	}
 	if b.Len() > 0 && rapid.Bool().Draw(t, "drop the final newline") {
@@ -166,6 +171,55 @@ func TestPropADirectoryIsNeverAnEmptyLog(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "目录") || !strings.Contains(err.Error(), nested) {
 			t.Fatalf("the error does not say it is a directory: %v", err)
+		}
+	})
+}
+
+// The log page requests the newest rows. Exercise ordinary rows and long
+// records whose combined payload spans many backwards reads.
+func BenchmarkTailFile500(b *testing.B) {
+	for _, tc := range []struct {
+		name  string
+		width int
+	}{{"128B", 128}, {"64KiB", 64 << 10}} {
+		b.Run(tc.name, func(b *testing.B) {
+			path := filepath.Join(b.TempDir(), "access.log")
+			line := strings.Repeat("a", tc.width-1) + "\n"
+			if err := os.WriteFile(path, []byte(strings.Repeat(line, 600)), 0600); err != nil {
+				b.Fatal(err)
+			}
+			want := strings.TrimSuffix(line, "\n")
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				got, err := TailFile(path, 500)
+				if err != nil || len(got) != 500 || !slices.Contains(got, want) {
+					b.Fatal(len(got), err)
+				}
+			}
+		})
+	}
+}
+
+// The first read can start in the middle of a line. At exactly n line feeds
+// only an unterminated last line lets the reader discard that fragment.
+func TestPropTailWindowCutInsideLine(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 12).Draw(t, "lines wanted")
+		newlines := n + rapid.IntRange(-1, 1).Draw(t, "offset")
+		terminated := rapid.Bool().Draw(t, "final line feed")
+		suffix := strings.Repeat("row\r\n", newlines)
+		if !terminated || newlines == 0 {
+			suffix += "last\r"
+		}
+		pad := strings.Repeat("A", tailChunk-len(suffix))
+		data := []byte("start-of-first-row" + pad + suffix)
+		got, err := TailFile(writeLog(t, data), n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, tailOracle(t, data, n)) {
+			t.Fatalf("clipped line in output: n=%d, LF=%d, terminated=%t", n, newlines, terminated)
 		}
 	})
 }

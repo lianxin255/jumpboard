@@ -3,12 +3,12 @@ package app
 import (
 	"fmt"
 	"math"
-	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/lianxin255/jumpboard/internal/paths"
+	"github.com/lianxin255/jumpboard/internal/model"
 	"pgregory.net/rapid"
 )
 
@@ -93,23 +93,8 @@ func formFieldLabels(f FormValues) []string {
 
 // formApp is an App on a throwaway data directory, without the keychain.
 func formApp(t *testing.T) *App {
-	root, err := os.MkdirTemp("", "jb-ui-form-")
-	if err != nil {
-		t.Fatalf("temp dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	t.Setenv("JUMPBOARD_NO_KEYCHAIN", "1")
-	t.Setenv("JUMPBOARD_DATA_ROOT", root)
-	p, err := paths.Resolve()
-	if err != nil {
-		t.Fatalf("resolve paths: %v", err)
-	}
-	a, err := New(p)
-	if err != nil {
-		t.Fatalf("new app: %v", err)
-	}
-	t.Cleanup(a.Close)
-	return a
+	t.Helper()
+	return newTestApp(t)
 }
 
 // formTester opens the new-mapping dialog on f in a width×height window.
@@ -117,6 +102,30 @@ func formTester(a *App, f FormValues, width, height int) *ui.Tester {
 	a.OpenForm(nil)
 	a.SetForm(f)
 	return ui.NewTester(NewView(a), width, height)
+}
+
+// TestFormFrameReadsTheBusyFlagWithoutCopyingTheState pins a form frame's
+// cost. The dialog disables its buttons while a save is running, and it
+// used to take that flag out of a copy of every rule, log entry and
+// snapshot: a long apply history was copied on every keystroke.
+func TestFormFrameReadsTheBusyFlagWithoutCopyingTheState(t *testing.T) {
+	a := newTestApp(t)
+	if err := a.Store.ReplaceAllMappings(a.ActiveWorkspace(), frameCacheRules(4000)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		if err := a.Store.AddSnapshot(strings.Repeat("server {\n}\n", 2000), "apply"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	tt := formTester(a, NewForm(), 1280, 900)
+	tt.Frame()
+	if got := bytesPerFrame(5, tt.Frame); got > 128<<10 {
+		t.Fatalf("a form frame allocated %.0f bytes; it needs the busy flag, not a copy of the rule book and the history", got)
+	}
 }
 
 // showsWhole reports whether tt shows all of the text label: Find gives what
@@ -549,5 +558,35 @@ func TestPropFormDialogReachesLastRowOnShortWindow(t *testing.T) {
 		if err := footerReachable(tt, height); err != nil {
 			t.Fatalf("on a %d×%d window: %v", width, height, err)
 		}
+	})
+}
+
+// 取消模板后转入编辑，首帧的所有输入都应属于所选规则。
+func TestPropEditAfterTemplateCancelUsesSelectedRule(t *testing.T) {
+	a := formApp(t)
+	rapid.Check(t, func(t *rapid.T) {
+		f := propForm(t)
+		selected, errs, ok := f.Validate()
+		if !ok {
+			t.Fatalf("invalid generated rule: %v", errs)
+		}
+		selected.ID = "selected"
+		tpl := model.Template{Mapping: model.TemplateMapping{
+			Protocol: model.HTTP, UpstreamHost: "template.invalid",
+			UpstreamPort: rapid.IntRange(1, 65535).Draw(t, "templatePort"),
+		}}
+		a.OpenFormFromTemplate(tpl)
+		view := ui.NewTester(NewView(a), 1200, 1362)
+		view.Frame()
+		if err := view.Click("取消"); err != nil || a.FormOpen() {
+			t.Fatalf("cancel did not close the template: %v", err)
+		}
+		a.OpenForm(&selected)
+		view.Frame()
+		open, edit, got, _ := a.FormState()
+		if !open || edit == nil || edit.ID != selected.ID || got != FormFromMapping(selected) {
+			t.Fatalf("expected selected rule %+v, got edit=%+v form=%+v", selected, edit, got)
+		}
+		a.CloseForm()
 	})
 }

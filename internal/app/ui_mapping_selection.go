@@ -41,88 +41,67 @@ func (v *View) emptyState(c *ui.Context, t Tokens, title, hint string) {
 
 // batchBar offers enable/disable for the rules currently on screen — or,
 // while rows are chosen, for the choice alone.
-func (v *View) batchBar(c *ui.Context, t Tokens, filtered []model.Mapping, busy bool) {
+func (v *View) batchBar(c *ui.Context, t Tokens, filtered, chosen []model.Mapping, busy bool) {
 	a := v.App
-	// A choice narrows the bar's reach as surely as a filter does: only
-	// the chosen rows the table still shows take the batch, so a search
-	// hiding part of the choice leaves those rows untouched.
-	if chosen := v.chosenInFiltered(filtered); len(chosen) > 0 {
-		var ids, onIDs, offIDs []string
-		for _, m := range chosen {
-			ids = append(ids, m.ID)
-			if m.Enabled {
-				onIDs = append(onIDs, m.ID)
-			} else {
-				offIDs = append(offIDs, m.ID)
-			}
-		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Textf(c, "已选 %d 条 · 启用 %d · 停用 %d", len(chosen), len(onIDs), len(offIDs)).
-				FontSize(CaptionSize).Bold().TextColor(t.FG)
-			ui.Spacer(c)
-			if QuietAction(c, t, "批量启用", busy || len(offIDs) == 0).FontSize(CaptionSize).
-				Tooltip("启用选中的停用规则").Clicked() {
-				a.RunBackground(func() error { return a.SetMappingsEnabled(offIDs, true) })
-			}
-			if QuietAction(c, t, "批量停用", busy || len(onIDs) == 0).FontSize(CaptionSize).
-				Tooltip("停用选中的启用规则").Clicked() {
-				a.RunBackground(func() error { return a.SetMappingsEnabled(onIDs, false) })
-			}
-			if DangerQuietButton(c, t, "批量删除").FontSize(CaptionSize).Disabled(busy).
-				Tooltip("删除选中的规则").Clicked() {
-				a.Ask(&Confirm{
-					Title:       "批量删除",
-					Body:        fmt.Sprintf("将删除选中的 %d 条规则，删除后无法恢复，需要重新创建。", len(ids)),
-					Label:       "确认删除",
-					Destructive: true,
-					// The choice is the frame's own state, so the rows it
-					// names are pruned by the frame once the store lets
-					// them go, never from this background action.
-					Run: func() error { return a.DeleteMappings(ids) },
-				})
-			}
-			if QuietAction(c, t, "取消选择", busy).FontSize(CaptionSize).
-				Tooltip("清空当前选择").Clicked() {
-				v.chosen.Clear()
-			}
-		})
-		return
-	}
-	var onIDs, offIDs []string
-	for _, m := range filtered {
-		if m.Enabled {
-			onIDs = append(onIDs, m.ID)
-		} else {
-			offIDs = append(offIDs, m.ID)
-		}
-	}
+	rows := filtered
+	selected := len(chosen) > 0
 	scope := "当前列表"
-	// The AI filter counts as a filter here too: the bar acts on what is
-	// on screen, which an AI ask has narrowed as surely as a search did.
-	if _, _, aiQuery, _, _ := v.App.AIFilterState(); v.query != "" || v.filter != 0 || v.groupFilter != "" || aiQuery != "" {
+	if selected {
+		rows, scope = chosen, "已选"
+	} else if _, _, aiQuery, _, _, _ := a.aiFilter(); v.query != "" || v.filter != 0 || v.groupFilter != "" || aiQuery != "" {
 		scope = "筛选结果"
 	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Textf(c, "%s %d 条 · 启用 %d · 停用 %d", scope, len(filtered), len(onIDs), len(offIDs)).
-			FontSize(CaptionSize).TextColor(t.Muted)
-		ui.Spacer(c)
-		// Enabling and disabling are reversible, so neither asks first: the
-		// change lands and the toast offers 撤销. A dialog here would charge
-		// every use for a mistake that costs one click to undo, and the
-		// rules only take effect on the next 应用配置 anyway.
-		if len(offIDs) > 0 {
-			if QuietAction(c, t, "全部启用", busy).FontSize(CaptionSize).
-				Tooltip("启用当前列表中停用的规则，改完后需应用配置；可撤销").Clicked() {
-				ids := append([]string(nil), offIDs...)
-				a.RunBackground(func() error { return a.SetMappingsEnabled(ids, true) })
-			}
+	enabled := 0
+	for i := range rows {
+		if rows[i].Enabled {
+			enabled++
 		}
-		if len(onIDs) > 0 {
-			if QuietAction(c, t, "全部停用", busy).FontSize(CaptionSize).
-				Tooltip("停用当前列表中启用的规则，改完后需应用配置；可撤销").Clicked() {
-				ids := append([]string(nil), onIDs...)
-				a.RunBackground(func() error { return a.SetMappingsEnabled(ids, false) })
+	}
+	disabled := len(rows) - enabled
+	// Capture IDs from this frame only when its action is taken.
+	toggle := func(label, hint string, on bool, count int) {
+		if count == 0 && !selected {
+			return
+		}
+		if QuietAction(c, t, label, busy || count == 0).FontSize(CaptionSize).Tooltip(hint).Clicked() {
+			ids := make([]string, 0, count)
+			for i := range rows {
+				if rows[i].Enabled != on {
+					ids = append(ids, rows[i].ID)
+				}
 			}
+			a.RunBackground(func() error { return a.SetMappingsEnabled(ids, on) })
+		}
+	}
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		text := ui.Textf(c, "%s %d 条 · 启用 %d · 停用 %d", scope, len(rows), enabled, disabled).
+			FontSize(CaptionSize).TextColor(t.Muted)
+		if selected {
+			text.Bold().TextColor(t.FG)
+		}
+		ui.Spacer(c)
+		if !selected {
+			toggle("全部启用", "启用当前列表中停用的规则，改完后需应用配置；可撤销", true, disabled)
+			toggle("全部停用", "停用当前列表中启用的规则，改完后需应用配置；可撤销", false, enabled)
+			return
+		}
+		toggle("批量启用", "启用选中的停用规则", true, disabled)
+		toggle("批量停用", "停用选中的启用规则", false, enabled)
+		if DangerQuietButton(c, t, "批量删除").FontSize(CaptionSize).Disabled(busy).
+			Tooltip("删除选中的规则").Clicked() {
+			ids := make([]string, len(chosen))
+			for i := range chosen {
+				ids[i] = chosen[i].ID
+			}
+			a.Ask(&Confirm{
+				Title: "批量删除", Body: fmt.Sprintf("将删除选中的 %d 条规则，删除后无法恢复，需要重新创建。", len(ids)),
+				Label: "确认删除", Destructive: true,
+				Run: func() error { return a.DeleteMappings(ids) },
+			})
+		}
+		if QuietAction(c, t, "取消选择", busy).FontSize(CaptionSize).
+			Tooltip("清空当前选择").Clicked() {
+			v.chosen.Clear()
 		}
 	})
 }
@@ -131,7 +110,10 @@ func (v *View) batchBar(c *ui.Context, t Tokens, filtered []model.Mapping, busy 
 // can hold rows a filter or a search has hidden; the batch actions take
 // only what is on screen, the same scope the bar's 全部启用/全部停用 take.
 func (v *View) chosenInFiltered(filtered []model.Mapping) []model.Mapping {
-	out := make([]model.Mapping, 0, len(filtered))
+	if v.chosen.Len() == 0 {
+		return nil
+	}
+	out := make([]model.Mapping, 0, min(v.chosen.Len(), len(filtered)))
 	for _, m := range filtered {
 		if v.chosen.Has(m.ID) {
 			out = append(out, m)

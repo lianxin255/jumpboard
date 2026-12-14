@@ -7,65 +7,48 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"pgregory.net/rapid"
 )
 
-// 守的是：受忙碌保护的动作一个一个来。上一项还在跑时，下一项不启动，并且屏上
-// 留一句说明（哪一步没执行、因为上一项还在处理），不再静默丢弃；上一项结束后，
-// 它才能照常启动。「上一项在放行之后还要跑多久」由生成器给，很短到几百毫秒。
-// 时序靠闸门钉住，不靠睡眠去猜。
+// 430465e：忙碌时每种动作都要说明拒绝原因；空闲后重试只执行一次。
 func TestPropRefusedActionIsAnnounced(t *testing.T) {
 	names := map[string]string{"check": "「预检」", "apply": "「应用配置」", "service": "「转发服务开关」", "save": "「保存」", "": "这一步"}
-	rapid.Check(t, func(t *rapid.T) {
-		a := propApp(t)
-		hold := time.Duration(rapid.IntRange(0, 30).Draw(t, "holdMs")) * time.Millisecond
-		if rapid.Bool().Draw(t, "slow") {
-			hold = time.Duration(rapid.IntRange(200, 400).Draw(t, "slowHoldMs")) * time.Millisecond
+	a := newTestApp(t)
+	for running := range names {
+		for refused, label := range names {
+			t.Run(running+"/"+refused, func(t *testing.T) {
+				a.Info("准备执行")
+				started, release := make(chan struct{}), make(chan struct{})
+				finish := sync.OnceFunc(func() { close(release) })
+				defer finish()
+				a.RunAction(running, func() error {
+					close(started)
+					<-release
+					return nil
+				})
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("首任务未启动")
+				}
+				a.RunAction(refused, func() error {
+					t.Error("忙碌时仍执行了被拒绝的回调")
+					return nil
+				})
+				st, ok := a.Status()
+				if !ok || st.IsErr || !strings.Contains(st.Text, "没有执行"+label) || !strings.Contains(st.Text, "上一项") {
+					t.Errorf("拒绝提示错误: %+v", st)
+				}
+				finish()
+				a.bg.Wait()
+				var calls atomic.Int32
+				a.RunAction(refused, func() error { calls.Add(1); return nil })
+				a.bg.Wait()
+				if n := calls.Load(); n != 1 {
+					t.Errorf("空闲后重试执行了 %d 次", n)
+				}
+			})
 		}
-		running := rapid.SampledFrom([]string{"check", "apply", "service", "save", ""}).Draw(t, "running")
-		refused := rapid.SampledFrom([]string{"check", "apply", "service", "save", ""}).Draw(t, "refused")
-
-		started := make(chan struct{})
-		release := make(chan struct{})
-		var releaseOnce sync.Once
-		// 比 a.Close 晚注册，所以先于它执行：不然 Close 等不到被钉住的那一项。
-		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-		var first, second atomic.Int32
-		a.RunAction(running, func() error {
-			first.Add(1)
-			close(started)
-			<-release
-			time.Sleep(hold)
-			return nil
-		})
-		<-started
-
-		a.RunAction(refused, func() error { second.Add(1); return nil })
-		if n := second.Load(); n != 0 {
-			t.Fatalf("上一项（%q）还在跑，%q 却启动了 %d 次", running, refused, n)
-		}
-		st, ok := a.Status()
-		if !ok {
-			t.Fatalf("上一项（%q）还在跑时 %q 被忙碌保护丢弃，Status() 里没有说明", running, refused)
-		}
-		for _, want := range []string{"没有执行" + names[refused], "上一项"} {
-			if !strings.Contains(st.Text, want) {
-				t.Fatalf("丢弃 %q 的说明 %q 里没有 %q", refused, st.Text, want)
-			}
-		}
-		if st.IsErr {
-			t.Fatalf("丢弃不是失败，说明不该按错误显示：%+v", st)
-		}
-
-		releaseOnce.Do(func() { close(release) })
-		waitNotBusy(t, a)
-		a.RunAction(refused, func() error { second.Add(1); return nil })
-		waitForCount(t, &second, 1)
-		if first.Load() != 1 {
-			t.Fatalf("上一项应该只跑一次，实际 %d 次", first.Load())
-		}
-	})
+	}
 }
 
 // TestCloseWaitsForRefusalNotice 守的是拒绝路径的收尾顺序：提示送到窗口之后
@@ -143,57 +126,53 @@ func TestCloseWaitsForRefusalNotice(t *testing.T) {
 	}
 }
 
-// 拒绝提示发出之后，首任务的最终错误应成为最后一条状态。
-// 这条守状态先后关系；锁间窗口的历史反例由覆盖文件放大后另行取证。
+// 430465e：每种受保护的动作组合都应保留先执行任务的最终错误，
+// 即使发送拒绝提示的调用比首任务更晚返回。
 func TestFinalErrorFollowsRefusalNotice(t *testing.T) {
-	a := newTestApp(t)
-	sentinel := errors.New("首任务失败")
+	actions := []string{"apply", "save", "check", "service", ""}
+	for _, running := range actions {
+		for _, refused := range actions {
+			t.Run(running+"/"+refused, func(t *testing.T) {
+				a := newTestApp(t)
+				sentinel := errors.New("首任务失败")
+				release := make(chan struct{})
+				finish := sync.OnceFunc(func() { close(release) })
+				defer finish()
+				a.RunAction(running, func() error { <-release; return sentinel })
 
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-
-	a.RunAction("apply", func() error {
-		close(started)
-		<-release
-		return sentinel
-	})
-	<-started
-
-	notified := make(chan struct{})
-	var notifiedOnce sync.Once
-	a.OnChange = func() { notifiedOnce.Do(func() { close(notified) }) }
-	refusedDone := make(chan struct{})
-	go func() {
-		a.RunAction("save", func() error { return nil })
-		close(refusedDone)
-	}()
-	select {
-	case <-notified:
-	case <-time.After(5 * time.Second):
-		t.Fatal("拒绝提示没有发出通知")
-	}
-	releaseOnce.Do(func() { close(release) })
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		st, ok := a.Status()
-		if ok && st.Text == sentinel.Error() {
-			break
+				notified, resume := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(resume) })
+				defer unblock()
+				var first atomic.Bool
+				a.OnChange = func() {
+					if first.CompareAndSwap(false, true) {
+						close(notified)
+						<-resume
+					}
+				}
+				done := make(chan struct{})
+				go func() {
+					a.RunAction(refused, func() error { return errors.New("被拒绝的动作启动了") })
+					close(done)
+				}()
+				select {
+				case <-notified:
+				case <-time.After(5 * time.Second):
+					t.Fatal("拒绝提示未送达")
+				}
+				finish()
+				waitStatusText(t, a, sentinel.Error())
+				unblock()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("拒绝路径未返回")
+				}
+				if st, _ := a.Status(); st.Text != sentinel.Error() || !st.IsErr {
+					t.Fatalf("最终错误被覆盖：%+v", st)
+				}
+			})
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("首任务的最终错误没有落到状态：%+v", st)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	select {
-	case <-refusedDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("拒绝路径没有在 5 秒内走完")
-	}
-	if st, _ := a.Status(); st.Text != sentinel.Error() {
-		t.Fatalf("首任务的最终错误被拒绝提示盖掉了：%+v", st)
 	}
 }
 
@@ -208,31 +187,6 @@ func waitStatusText(t *testing.T, a *App, want string) {
 		if time.Now().After(deadline) {
 			st, _ := a.Status()
 			t.Fatalf("5 秒内状态没有变成 %q：%+v", want, st)
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
-func waitNotBusy(t *rapid.T, a *App) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, _, _, _, _, _, busy, _ := a.Snapshot(); !busy {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("上一项放行 5 秒后还在忙")
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
-func waitForCount(t *rapid.T, counter *atomic.Int32, want int32) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for counter.Load() != want {
-		if time.Now().After(deadline) {
-			t.Fatalf("计数 5 秒后是 %d，应为 %d", counter.Load(), want)
 		}
 		time.Sleep(time.Millisecond)
 	}

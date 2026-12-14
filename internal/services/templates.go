@@ -34,18 +34,7 @@ func NewTemplates(builtin map[string]model.Template, customDir string) *Template
 // List returns every template, the built-in ones first, sorted by the way
 // the picker groups them.
 func (t *Templates) List() []model.Template {
-	out := make([]model.Template, 0, len(t.builtin))
-	for _, tpl := range t.builtin {
-		tpl.Builtin = true
-		out = append(out, tpl)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Category != out[j].Category {
-			return out[i].Category < out[j].Category
-		}
-		return out[i].Name < out[j].Name
-	})
-
+	out := t.Builtin()
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	entries, err := os.ReadDir(t.customDir)
@@ -173,16 +162,4 @@ func LoadBuiltin(files map[string][]byte) (map[string]model.Template, error) {
 		out[tpl.ID] = tpl
 	}
 	return out, nil
-}
-
-// ParseTemplate reads a template from bytes, as the import flow does.
-func ParseTemplate(data []byte) (model.Template, error) {
-	var tpl model.Template
-	if err := yaml.Unmarshal(data, &tpl); err != nil {
-		return model.Template{}, err
-	}
-	if tpl.Mapping.Protocol == "" || !tpl.Mapping.Protocol.Valid() {
-		return model.Template{}, errors.New("模板缺少有效的协议")
-	}
-	return tpl, nil
 }

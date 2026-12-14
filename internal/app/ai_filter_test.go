@@ -3,65 +3,14 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/lianxin255/jumpboard/internal/model"
 )
-
-// filterGateway is an in-process AI endpoint for the filter tests: it
-// records the request body and answers with a fixed filter reply.
-type filterGateway struct {
-	mu    sync.Mutex
-	body  []byte
-	reply string
-}
-
-func newFilterGateway(reply string) *filterGateway { return &filterGateway{reply: reply} }
-
-func (g *filterGateway) handler(w http.ResponseWriter, r *http.Request) {
-	b, _ := io.ReadAll(r.Body)
-	g.mu.Lock()
-	g.body = b
-	g.mu.Unlock()
-	encoded, _ := json.Marshal(map[string]any{
-		"choices": []any{map[string]any{"message": map[string]any{"content": g.reply}}},
-	})
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(encoded)
-}
-
-// content returns the user message of the captured request.
-func (g *filterGateway) content(t *testing.T) string {
-	t.Helper()
-	g.mu.Lock()
-	body := g.body
-	g.mu.Unlock()
-	if body == nil {
-		t.Fatal("the gateway saw no request")
-	}
-	var req struct {
-		Messages []struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range req.Messages {
-		if m.Role == "user" {
-			return m.Content
-		}
-	}
-	t.Fatal("no user message in the request")
-	return ""
-}
 
 // TestAskAIFilterHitsRows pins the happy path: every mapping's summary
 // travels (the whole table, not what a search kept), the ids that come
@@ -104,12 +53,7 @@ func TestAskAIFilterHitsRows(t *testing.T) {
 	ghost := "ffffffffffffffffffffffffffffff00"
 	reply := fmt.Sprintf(`{"ids":[%q,%q,%q],"rationale":"监听 8080 且未启用的两条"}`,
 		ids[0], ids[2], ghost)
-	g := newFilterGateway(reply)
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
+	g := serveAIReply(t, a, reply)
 	if err := a.AskAIFilter("8080 且未启用"); err != nil {
 		t.Fatalf("AskAIFilter: %v", err)
 	}
@@ -145,6 +89,7 @@ func TestAskAIFilterHitsRows(t *testing.T) {
 	if !reflect.DeepEqual(before, after) {
 		t.Errorf("the filter must not touch the store:\nbefore: %+v\nafter:  %+v", before, after)
 	}
+	checkClearedAIFilter(t, a)
 }
 
 // TestAskAIFilterServerError checks that a gateway refusing the filter
@@ -183,45 +128,33 @@ func TestAskAIFilterServerError(t *testing.T) {
 	if query != "" || len(ids) != 0 {
 		t.Fatalf("a failed ask must not activate a filter: %q %v", query, ids)
 	}
+	checkClearedAIFilter(t, a)
 }
 
-// TestClearAIFilter checks that one click retires the landed filter and
-// the landed error alike, leaving the state the page starts in.
+// 成功或失败的响应都可以清除；第二次点击保持相同的空闲状态。
+func checkClearedAIFilter(t *testing.T, a *App) {
+	t.Helper()
+	for click := 1; click <= 2; click++ {
+		a.ClearAIFilter()
+		busy, errText, query, rationale, ids := a.AIFilterState()
+		if busy || errText != "" || query != "" || rationale != "" || len(ids) != 0 {
+			t.Fatalf("第 %d 次清除后的状态：%v %q %q %q %v", click, busy, errText, query, rationale, ids)
+		}
+	}
+}
+
+// 已返回的快照可以独立修改，清除当前筛选也不能改写调用方持有的快照。
 func TestClearAIFilter(t *testing.T) {
-	a := droppedApp(t)
-	m, err := a.Store.CreateMapping(a.ActiveWorkspace(), model.Mapping{
-		Name: "清除演示", Protocol: model.TCP, Enabled: true, ListenPort: 19402,
-		UpstreamHost: "10.8.0.1", UpstreamPort: 3306,
-	})
-	if err != nil {
-		t.Fatal(err)
+	a := &App{filterQuery: "端口", filterIDs: map[string]bool{"甲": true, "乙": true}}
+	_, _, _, _, snapshot := a.AIFilterState()
+	delete(snapshot, "甲")
+	snapshot["丙"] = true
+	_, _, _, _, fresh := a.AIFilterState()
+	if len(fresh) != 2 || !fresh["甲"] || !fresh["乙"] {
+		t.Fatalf("修改快照影响了当前筛选：%v", fresh)
 	}
-	g := newFilterGateway(fmt.Sprintf(`{"ids":[%q],"rationale":"就这一条"}`, m.ID))
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.AskAIFilter("6379"); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, query, _, ids := a.AIFilterState(); query == "" || len(ids) != 1 {
-		t.Fatalf("the filter should have landed first: %q %v", query, ids)
-	}
-
-	a.ClearAIFilter()
-	busy, errText, query, rationale, ids := a.AIFilterState()
-	if busy || errText != "" || query != "" || rationale != "" || len(ids) != 0 {
-		t.Fatalf("clearing should restore the empty state: %v %q %q %q %v",
-			busy, errText, query, rationale, ids)
-	}
-
-	// Clearing also retires a landed error, not only a landed filter.
-	a.mu.Lock()
-	a.filterErr = "AI 服务返回 500"
-	a.mu.Unlock()
-	a.ClearAIFilter()
-	if _, errText, _, _, _ := a.AIFilterState(); errText != "" {
-		t.Errorf("clearing should retire the error too: %q", errText)
+	checkClearedAIFilter(t, a)
+	if len(fresh) != 2 || !fresh["甲"] || !fresh["乙"] {
+		t.Fatalf("清除筛选改写了旧快照：%v", fresh)
 	}
 }

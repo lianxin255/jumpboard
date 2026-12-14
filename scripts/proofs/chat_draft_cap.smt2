@@ -1,0 +1,33 @@
+; a、b、s 是已解析的有效草稿数：先前块、当前块、后续所有块。
+; 只建模 fenced 分支的提前返回；JSON 识别和无围栏回退由 Go 属性测试覆盖。
+(set-logic QF_AUFLIA)
+(declare-const cap Int)
+(declare-const a Int)
+(declare-const b Int)
+(declare-const s Int)
+(assert (and (> cap 0) (<= 0 a cap) (>= b 0) (>= s 0)))
+(define-fun stop () Bool (> b (- cap a)))
+; 恰好填满仍须继续，只有超出容量才提前返回。
+(push)
+(assert (distinct stop (> (+ a b) cap)))
+(check-sat)
+(pop)
+(assert stop)
+; 加上任何后续块，完整解析仍然超限、有有效草稿，且跳过裸 JSON 回退。
+(push)
+(assert (or (<= (+ a b s) cap) (= (+ a b) 0)))
+(check-sat)
+(pop)
+; 将三个区段的草稿身份表示为任意数组，比较每个输出位置。
+(declare-const prefix (Array Int Int))
+(declare-const block (Array Int Int))
+(declare-const suffix (Array Int Int))
+(declare-const i Int)
+(assert (and (>= i 0) (< i cap)))
+(define-fun full () Int (ite (< i a) (select prefix i)
+  (ite (< i (+ a b)) (select block (- i a)) (select suffix (- i a b)))))
+(define-fun early () Int (ite (< i a) (select prefix i) (select block (- i a))))
+(push)
+(assert (or (and (>= i a) (>= (- i a) b)) (distinct early full)))
+(check-sat)
+(pop)

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"strings"
 
 	openai "github.com/sashabaranov/go-openai"
@@ -150,64 +151,65 @@ func (c *Client) ChatStream(ctx context.Context, turns []ChatTurn, onDelta func(
 	return text, nil
 }
 
-// fencedBlocks returns the contents of the reply's fenced code blocks,
-// fence lines stripped. An unclosed fence gives up what it holds rather
-// than losing the drafts inside it.
-func fencedBlocks(s string) []string {
-	var out []string
-	var cur []string
-	in := false
-	flush := func() {
-		if len(cur) > 0 {
-			out = append(out, strings.Join(cur, "\n"))
+// A replyFence spans complete lines, including the closing line's newline
+// when present. For an unclosed block, close and end are both len(reply).
+type replyFence struct {
+	start, body, close, end int
+	closed                  bool
+}
+
+func (f replyFence) content(reply string) string {
+	return strings.TrimSuffix(reply[f.body:f.close], "\n")
+}
+
+// replyFences scans only as far as the consumer needs. Line offsets let
+// both consumers use the original text without copying a block's contents.
+func replyFences(reply string) iter.Seq[replyFence] {
+	return func(yield func(replyFence) bool) {
+		if !strings.Contains(reply, "```") {
+			return
 		}
-		cur = nil
-	}
-	for _, line := range strings.Split(s, "\n") {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "```") {
-			if in {
-				flush()
+		start, body, offset := -1, 0, 0
+		for line := range strings.Lines(reply) {
+			end := offset + len(line)
+			if strings.HasPrefix(strings.TrimSpace(line), "```") {
+				if start < 0 {
+					start, body = offset, end
+				} else {
+					if !yield(replyFence{start, body, offset, end, true}) {
+						return
+					}
+					start = -1
+				}
 			}
-			in = !in
-			continue
+			offset = end
 		}
-		if in {
-			cur = append(cur, line)
+		if start >= 0 {
+			yield(replyFence{start, body, offset, offset, false})
 		}
 	}
-	if in {
-		flush()
-	}
-	return out
 }
 
-// draftsInAll reads one block's drafts without the cap, so one traversal
-// can return both the kept cards and whether anything was cut.
-func draftsInAll(block string) []Draft {
-	list, err := parseDrafts(extractJSON(block))
-	if err != nil {
-		return nil
+// readDraftBlock distinguishes a nonempty proposal, an explicit empty
+// proposal, and ordinary prose or code.
+func readDraftBlock(block string) ([]Draft, bool) {
+	content := extractJSON(block)
+	if !strings.HasPrefix(content, "{") && !strings.HasPrefix(content, "[") {
+		return nil, false
 	}
-	return list
-}
-
-// draftsIn reads one block, nil when it holds none. A fenced example of
-// something else — a command, an unrelated object — parses to nothing and
-// stays out of the preview.
-func draftsIn(block string) []Draft {
-	list := draftsInAll(block)
-	if len(list) > maxDrafts {
-		list = list[:maxDrafts]
-	}
-	return list
+	list, _ := parseDrafts(content)
+	return list, len(list) == 0 && emptyDraftsJSON(content)
 }
 
 // emptyDraftsJSON recognizes an explicit empty drafts array. It deliberately
 // does not treat a malformed array or an unrelated empty object as drafts.
 func emptyDraftsJSON(content string) bool {
+	content = strings.TrimSpace(content)
+	if !strings.HasPrefix(content, "{") {
+		return false
+	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(strings.TrimSpace(content)), &fields) != nil {
+	if json.Unmarshal([]byte(content), &fields) != nil {
 		return false
 	}
 	raw, ok := fields["drafts"]
@@ -218,28 +220,24 @@ func emptyDraftsJSON(content string) bool {
 	return json.Unmarshal(raw, &items) == nil && len(items) == 0
 }
 
-func emptyDraftsIn(block string) bool {
-	return emptyDraftsJSON(extractJSON(block))
-}
-
 // ParseChatDrafts walks a reply once and returns the kept drafts, whether
 // more than maxDrafts were present, and whether it explicitly supplied an
 // empty drafts array. Fenced blocks come first; the whole reply remains the
 // fallback when none of them held a draft.
 func ParseChatDrafts(reply string) (drafts []Draft, overCap, explicitlyEmpty bool) {
 	empty := false
-	for _, block := range fencedBlocks(reply) {
-		list := draftsInAll(block)
-		if len(list) == 0 && emptyDraftsIn(block) {
-			empty = true
+	for fence := range replyFences(reply) {
+		list, blockEmpty := readDraftBlock(fence.content(reply))
+		empty = empty || blockEmpty
+		if remaining := maxDrafts - len(drafts); len(list) > remaining {
+			return append(drafts, list[:remaining]...), true, false
 		}
 		drafts = append(drafts, list...)
 	}
 	if len(drafts) == 0 {
-		drafts = draftsInAll(reply)
-		if len(drafts) == 0 && emptyDraftsIn(reply) {
-			empty = true
-		}
+		var fallbackEmpty bool
+		drafts, fallbackEmpty = readDraftBlock(reply)
+		empty = empty || fallbackEmpty
 	}
 	overCap = len(drafts) > maxDrafts
 	if overCap {
@@ -267,48 +265,44 @@ func DraftsOverCap(reply string) bool {
 // never both. A fence that is not drafts — a command, an example — stays,
 // and the blank runs a dropped block leaves behind collapse.
 func WithoutDraftBlocks(s string) string {
-	var out []string
-	var open string
-	var cur []string
-	in := false
-	drop := func(closed bool) {
-		block := strings.Join(cur, "\n")
-		if len(draftsInAll(block)) == 0 && !emptyDraftsIn(block) {
-			out = append(out, open)
-			out = append(out, cur...)
-			if closed {
-				out = append(out, "```")
+	joined := s
+	var out strings.Builder
+	next := 0
+	for fence := range replyFences(s) {
+		drafts, empty := readDraftBlock(fence.content(s))
+		if len(drafts) != 0 || empty {
+			out.WriteString(s[next:fence.start])
+			next = fence.end
+		} else if fence.closed {
+			// Preserve the original renderer's canonical closing delimiter.
+			closing := strings.TrimSuffix(s[fence.close:fence.end], "\n")
+			if closing != "```" {
+				out.WriteString(s[next:fence.close])
+				out.WriteString("```")
+				next = fence.close + len(closing)
 			}
 		}
-		open, cur, in = "", nil, false
 	}
-	for _, line := range strings.Split(s, "\n") {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "```") {
-			if in {
-				drop(true)
-			} else {
-				in, open = true, line
-			}
-			continue
-		}
-		if in {
-			cur = append(cur, line)
-			continue
-		}
-		out = append(out, line)
+	if next != 0 {
+		out.WriteString(s[next:])
+		joined = out.String()
 	}
-	if in {
-		drop(false)
-	}
-	joined := strings.Join(out, "\n")
 	// An unfenced empty drafts object is machine output too; do not leave it
 	// as the bubble's sole contents when there is no prose to render.
+	joined = strings.TrimSpace(joined)
 	if emptyDraftsJSON(joined) {
 		return ""
 	}
-	for strings.Contains(joined, "\n\n\n") {
-		joined = strings.ReplaceAll(joined, "\n\n\n", "\n\n")
+	i := strings.Index(joined, "\n\n\n")
+	if i < 0 {
+		return joined
 	}
-	return strings.TrimSpace(joined)
+	var body strings.Builder
+	for i >= 0 {
+		body.WriteString(joined[:i+2])
+		joined = strings.TrimLeft(joined[i+3:], "\n")
+		i = strings.Index(joined, "\n\n\n")
+	}
+	body.WriteString(joined)
+	return body.String()
 }

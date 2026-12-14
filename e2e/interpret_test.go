@@ -113,8 +113,22 @@ func TestAIInterpretFromFilePicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	// The picker's button needs only AI: it reads an outside file, not
-	// the engine's own log.
+	for _, ready := range []bool{false, true} {
+		model := ""
+		if ready {
+			model = "test-model"
+		}
+		if err := a.SetAI(srv.URL, model); err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range []bool{true, false} {
+			a.SetNginxLogRead(read)
+			tt.Frame()
+			if tt.HasText("解读访问日志") != (ready && read) || tt.HasText("解读文件…") != ready {
+				t.Fatalf("AI ready=%t, log reading=%t: unexpected actions %v", ready, read, tt.Texts())
+			}
+		}
+	}
 	if err := tt.Click("解读文件…"); err != nil {
 		t.Fatal(err)
 	}

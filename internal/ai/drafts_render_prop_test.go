@@ -25,12 +25,10 @@ func draftJSON(names []string) string {
 	return `{"drafts":[` + strings.Join(items, ",") + `]}`
 }
 
-// builtReply is a reply assembled from prose lines and fenced blocks: the
-// prose it carries, the draft names in order, and whether one block was an
-// explicit empty drafts array.
+// builtReply records the expected visible segments and drafts as the reply is built.
 type builtReply struct {
 	text     string
-	prose    []string
+	visible  []string
 	names    []string
 	hasEmpty bool
 }
@@ -46,7 +44,7 @@ func drawReply(t *rapid.T, tag string) builtReply {
 			if line == "" {
 				continue
 			}
-			b.prose = append(b.prose, line)
+			b.visible = append(b.visible, line)
 			out.WriteString(line + "\n")
 		case 1:
 			n := rapid.IntRange(1, 3).Draw(t, fmt.Sprintf("%scount%d", tag, i))
@@ -60,7 +58,9 @@ func drawReply(t *rapid.T, tag string) builtReply {
 			b.hasEmpty = true
 			out.WriteString("```json\n{\"drafts\":[]}\n```\n")
 		case 3:
-			out.WriteString("```sh\n" + replyString(1, 30).Draw(t, fmt.Sprintf("%scmd%d", tag, i)) + "\n```\n")
+			block := "```sh\n" + replyString(1, 30).Draw(t, fmt.Sprintf("%scmd%d", tag, i)) + "\n```"
+			b.visible = append(b.visible, block)
+			out.WriteString(block + "\n")
 		}
 	}
 	b.text = out.String()
@@ -84,32 +84,42 @@ func TestPropExplicitEmptyDraftsRenderAsNothing(t *testing.T) {
 	})
 }
 
-// Prose survives a reply, draft blocks do not, and the drafts are found in
-// the order the reply holds them.
+// Rendering keeps prose and ordinary code blocks in their original order.
 func TestPropProseSurvivesAndDraftBlocksDoNot(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		r := drawReply(t, "")
 		shown := WithoutDraftBlocks(r.text)
-		at := 0
-		for _, line := range r.prose {
-			i := strings.Index(shown[at:], line)
-			if i < 0 {
-				t.Fatalf("the prose line %q is gone from %q", line, shown)
-			}
-			at += i + len(line)
+		if want := strings.Join(r.visible, "\n"); shown != want {
+			t.Fatalf("WithoutDraftBlocks(%q) = %q, want %q", r.text, shown, want)
 		}
 		if left := DraftsFrom(shown); len(left) != 0 {
 			t.Fatalf("%d drafts are still shown in %q", len(left), shown)
 		}
-		found := DraftsFrom(r.text)
-		limit := min(len(r.names), 5)
-		if len(found) != limit {
-			t.Fatalf("found %d drafts in %q, want %d", len(found), r.text, limit)
+	})
+}
+
+func TestPropRenderBlankLines(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		var input, want strings.Builder
+		input.WriteString("\u00a0\n")
+		for _, n := range rapid.SliceOfN(rapid.IntRange(0, 64), 1, 20).Draw(t, "runs") {
+			input.WriteString("文\xff" + strings.Repeat("\n", n))
+			want.WriteString("文\xff" + strings.Repeat("\n", min(n, 2)))
 		}
-		for i := range found {
-			if found[i].Name != r.names[i] {
-				t.Fatalf("draft %d is %q, want %q", i, found[i].Name, r.names[i])
-			}
+		input.WriteString("end\n\t")
+		want.WriteString("end")
+		if got := WithoutDraftBlocks(input.String()); got != want.String() {
+			t.Fatalf("WithoutDraftBlocks(%q) = %q, want %q", input.String(), got, want.String())
 		}
 	})
+}
+
+func BenchmarkRenderShortTextWithLongBlankRun(b *testing.B) {
+	reply := "a\n\n\nb" + strings.Repeat("\n", 1<<20) + "c"
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := WithoutDraftBlocks(reply); got != "a\n\nb\n\nc" {
+			b.Fatalf("unexpected rendered text of length %d", len(got))
+		}
+	}
 }

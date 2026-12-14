@@ -16,59 +16,63 @@ import (
 // 失败被吞掉——开关弹回关，屏上没有任何解释。现在失败要以 toast 报出原因，
 // 开关照旧画成关；成功时开关画成开、没有失败提示。
 func TestPropOpenAtLoginFailureIsSeenAndStaysOff(t *testing.T) {
-	var failures, successes int
-	rapid.Check(t, func(t *rapid.T) {
-		errText := a3HookError(t)
-		width := rapid.IntRange(960, 1800).Draw(t, "width")
-		height := rapid.IntRange(640, 1500).Draw(t, "height")
-		theme := ThemeLight
-		if rapid.Bool().Draw(t, "dark") {
-			theme = ThemeDark
-		}
-		fails := rapid.Bool().Draw(t, "hookFails")
+	for _, tc := range []struct {
+		name    string
+		errHook bool
+	}{{"success", false}, {"failure", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			rapid.Check(t, func(t *rapid.T) {
+				errText := a3HookError(t)
+				width := rapid.IntRange(960, 1800).Draw(t, "width")
+				height := rapid.IntRange(640, 1500).Draw(t, "height")
+				theme := ThemeLight
+				if rapid.Bool().Draw(t, "dark") {
+					theme = ThemeDark
+				}
 
-		a := a3App(t)
-		if fails {
-			a.OnOpenAtLogin = func(bool) error { return errors.New(errText) }
-		}
-		// 直接落到设置的「通用与外观」分组：怎么导航过去不是这条属性的事。
-		a.SetPage(PageSettings)
-		v := NewViewForTest(a)
-		v.settingsSection = 1
-		tt := a3TesterFor(t, a, v, width, height, theme)
-		a3Reveal(t, tt, "开机自启动", width, height)
+				a := a3App(t)
+				var hookErr error
+				if tc.errHook {
+					hookErr = errors.New(errText)
+				}
+				a.OnOpenAtLogin = func(bool) error { return hookErr }
+				// 直接落到设置的「通用与外观」分组：怎么导航过去不是这条属性的事。
+				a.SetPage(PageSettings)
+				v := NewViewForTest(a)
+				v.settingsSection = 1
+				tt := a3TesterFor(t, a, v, width, height, theme)
+				a3Reveal(t, tt, "开机自启动", width, height)
 
-		swBefore, ok := tt.Access("开机自启动")
-		if !ok || swBefore.Checked {
-			t.Fatalf("%dx%d：设置页上的「开机自启动」开关读不到或还没点就画成开（ok=%v checked=%v）", width, height, ok, swBefore.Checked)
-		}
-		before := a3CopyImage(tt.Image())
-		a3Click(t, tt, "开机自启动")
-		// toast 有 200ms 淡入，测试器的时钟自己不走：先推进过去，再读屏。
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-		swAfter, _ := tt.Access("开机自启动")
+				swBefore, ok := tt.Access("开机自启动")
+				if !ok || swBefore.Checked {
+					t.Fatalf("%dx%d：设置页上的「开机自启动」开关读不到或还没点就画成开（ok=%v checked=%v）", width, height, ok, swBefore.Checked)
+				}
+				before := a3CopyImage(tt.Image())
+				a3Click(t, tt, "开机自启动")
+				// toast 有 200ms 淡入，测试器的时钟自己不走：先推进过去，再读屏。
+				tt.Advance(300 * time.Millisecond)
+				tt.Frame()
+				swAfter, ok := tt.Access("开机自启动")
+				if !ok {
+					t.Fatalf("%dx%d：点击后找不到开机自启动开关", width, height)
+				}
 
-		if !fails {
-			successes++
-			if tt.HasText("设置开机自启失败") {
-				t.Fatalf("%dx%d：钩子成功，屏上却有失败提示", width, height)
-			}
-			if !swAfter.Checked {
-				t.Fatalf("%dx%d：钩子成功，开关却画成关", width, height)
-			}
-			return
-		}
-		failures++
-		a3AssertToastVisible(t, tt, "设置开机自启失败："+errText, width, height, before)
-		if swAfter.Checked {
-			t.Fatalf("%dx%d：钩子报错 %q，开关却画成了开", width, height, a3OneLine(errText))
-		}
-	})
-	if failures == 0 || successes == 0 {
-		t.Fatalf("空洞：没有同时覆盖到失败（%d 次）与成功（%d 次）", failures, successes)
+				if !tc.errHook {
+					if tt.HasText("设置开机自启失败") {
+						t.Fatalf("%dx%d：钩子成功，屏上却有失败提示", width, height)
+					}
+					if !swAfter.Checked {
+						t.Fatalf("%dx%d：钩子成功，开关却画成关", width, height)
+					}
+					return
+				}
+				a3AssertToastVisible(t, tt, "设置开机自启失败："+errText, width, height, before)
+				if swAfter.Checked {
+					t.Fatalf("%dx%d：钩子报错 %q，开关却画成了开", width, height, a3OneLine(errText))
+				}
+			})
+		})
 	}
-	t.Logf("失败 %d 次，成功 %d 次", failures, successes)
 }
 
 // a3ErrRunes 是错误原文会出现的字符：除了汉字表，还有英文、数字、%、各种引号和标点。

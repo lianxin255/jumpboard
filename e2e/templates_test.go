@@ -38,6 +38,25 @@ func TestTemplatePickerFillsTheForm(t *testing.T) {
 	if !tt.HasText("新建映射") {
 		t.Errorf("the form should be open: %v", tt.Texts())
 	}
+
+	listen := freePort(t)
+	fillField(t, tt, "名称", "模板修改后保存")
+	fillField(t, tt, "监听端口", itoa(listen))
+	fillField(t, tt, "上游主机", "127.0.0.1")
+	fillField(t, tt, "上游端口", "3307")
+	if err := tt.Click("保存"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "template form to close after saving", func() bool { return !a.FormOpen() })
+	rows, err := a.Store.ListMappings(a.ActiveWorkspace())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("saved template rows = %v, err = %v", rows, err)
+	}
+	m := rows[0]
+	if m.Name != "模板修改后保存" || m.ListenPort != listen || m.UpstreamHost != "127.0.0.1" ||
+		m.UpstreamPort != 3307 || m.Protocol != model.TCP || m.ExtraDirectives != f.ExtraDirectives {
+		t.Fatalf("saved template edits = %+v", m)
+	}
 }
 
 // TestCustomTemplateRoundTrip saves a template from the settings-less

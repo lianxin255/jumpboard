@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"pgregory.net/rapid"
@@ -79,5 +80,100 @@ func TestPropWithTimeoutOfZeroOrLessIsTheSameClient(t *testing.T) {
 		if got := c.WithTimeout(d); got != c {
 			t.Fatalf("WithTimeout(%v) returned another client", d)
 		}
+	})
+}
+
+// piecesTransport answers every request with a reply that arrives one
+// piece at a time: piece i can be read once gaps[i] has passed since the
+// piece before it. The clock is synctest's, so the pace costs no time.
+type piecesTransport struct {
+	pieces []string
+	gaps   []time.Duration
+}
+
+func (p piecesTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       &piecesBody{ctx: req.Context(), pieces: p.pieces, gaps: p.gaps},
+		Request:    req,
+	}, nil
+}
+
+type piecesBody struct {
+	ctx    context.Context
+	pieces []string
+	gaps   []time.Duration
+}
+
+func (b *piecesBody) Read(p []byte) (int, error) {
+	if len(b.pieces) == 0 {
+		return 0, io.EOF
+	}
+	if b.gaps[0] > 0 {
+		select {
+		case <-b.ctx.Done():
+			return 0, b.ctx.Err()
+		case <-time.After(b.gaps[0]):
+		}
+	}
+	n := copy(p, b.pieces[0])
+	b.pieces, b.gaps = b.pieces[1:], b.gaps[1:]
+	return n, nil
+}
+
+func (b *piecesBody) Close() error { return nil }
+
+// TestPropWithTimeoutCutsAtThePiecesThatArrived generalizes the case
+// above: whatever the pace of the pieces and the timeout, a client cut
+// off mid-answer holds exactly the pieces that arrived before its
+// deadline, and the copy WithTimeout returns reads the whole answer.
+func TestPropWithTimeoutCutsAtThePiecesThatArrived(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		count := int(rapid.IntRange(2, 10).Draw(rt, "pieces"))
+		gaps := make([]time.Duration, count+1)
+		for i := 1; i <= count; i++ {
+			gaps[i] = time.Duration(rapid.IntRange(2, 3000).Draw(rt, "gap")) * time.Millisecond
+		}
+		var total time.Duration
+		for _, gap := range gaps {
+			total += gap
+		}
+		// Half a millisecond keeps the deadline off every arrival.
+		timeout := time.Duration(rapid.IntRange(1, int(total/time.Millisecond)-1).Draw(rt, "timeout"))*time.Millisecond +
+			500*time.Microsecond
+		arrived, at := 0, time.Duration(0)
+		for _, gap := range gaps {
+			at += gap
+			if at < timeout {
+				arrived++
+			}
+		}
+		const piece = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"
+		pieces := make([]string, count+1)
+		for i := range pieces {
+			pieces[i] = piece
+		}
+		pieces[count] = "data: [DONE]\n\n"
+
+		synctest.Test(t, func(st *testing.T) {
+			replay := func(c *Client) *Client {
+				c.http.Transport = piecesTransport{pieces: pieces, gaps: gaps}
+				return c
+			}
+			turns := []ChatTurn{{Role: RoleUser, Content: "一句话"}}
+			brief := replay(New(Settings{BaseURL: "http://ai.invalid", Model: "m", APIKey: "k", Timeout: timeout}))
+			cut, err := brief.Chat(context.Background(), turns)
+			if err == nil || cut != strings.Repeat("x", arrived) {
+				st.Fatalf("cut off at %v of %v with %d of %d pieces in: %q, %v", timeout, total, arrived, count, cut, err)
+			}
+			full := replay(brief.WithTimeout(timeout + total + time.Hour))
+			if text, err := full.Chat(context.Background(), turns); err != nil || text != strings.Repeat("x", count) {
+				st.Fatalf("the copy WithTimeout returns answered %q of %d with %v", text, count, err)
+			}
+			if again, err := brief.Chat(context.Background(), turns); err == nil || again != cut {
+				st.Fatalf("the first client answered %q, %v after WithTimeout, want %q and an error again", again, err, cut)
+			}
+		})
 	})
 }

@@ -156,3 +156,39 @@ func TestPropSplitNamesIsIdempotent(t *testing.T) {
 		}
 	})
 }
+
+// A matching host outranks a fallback. Within that host class the longest
+// matching prefix wins; fallback routes and equal prefixes keep their order.
+func TestPropRouteSelectionPriority(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		hosts := []string{"", "one.example", "*.example", "other"}
+		paths := []string{"", "/", "*", "x", "/a", "/a/", "/a/b", "/ab"}
+		rt := router{routes: make([]route, rapid.IntRange(0, 12).Draw(t, "count"))}
+		for i := range rt.routes {
+			rt.routes[i].serverNames = splitNames(rapid.SampledFrom(hosts).Draw(t, "server"))
+			rt.routes[i].path = rapid.SampledFrom(paths).Draw(t, "prefix")
+		}
+		for _, host := range []string{"one.example", "two.example", "unknown"} {
+			for _, path := range paths {
+				var want *route
+				highest := -1
+				for i := range rt.routes {
+					r := &rt.routes[i]
+					if !pathMatches(r.path, path) {
+						continue
+					}
+					score := 0
+					if hostMatches(r.serverNames, host) {
+						score = 1 + len(r.path)
+					}
+					if score > highest {
+						want, highest = r, score
+					}
+				}
+				if got := rt.routeFor(host, path); got != want {
+					t.Fatalf("host=%q path=%q: got %p, want %p", host, path, got, want)
+				}
+			}
+		}
+	})
+}

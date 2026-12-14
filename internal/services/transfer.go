@@ -1,9 +1,11 @@
 package services
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/lianxin255/jumpboard/internal/model"
 	"github.com/lianxin255/jumpboard/internal/nginx"
@@ -60,7 +62,7 @@ func Export(s *store.Store, ws string) (Payload, error) {
 	}
 	return Payload{
 		Version:    exportVersion,
-		ExportedAt: nowMillis(),
+		ExportedAt: timeNowMillis(),
 		Hosts: []hostOut{{
 			ID: "local", Name: name, Type: "local", IsDefault: 1,
 			LocalConfig: map[string]string{"nginxPath": "", "confDir": "", "logDir": ""},
@@ -124,7 +126,7 @@ func Import(s *store.Store, ws string, data []byte) (ImportResult, error) {
 		if sn.Content == "" {
 			continue
 		}
-		if err := s.AddSnapshot(sn.Content, firstNonEmpty(sn.Reason, "导入")); err != nil {
+		if err := s.AddSnapshot(sn.Content, cmp.Or(sn.Reason, "导入")); err != nil {
 			return ImportResult{}, err
 		}
 		imported++
@@ -169,6 +171,20 @@ func ImportNginxConf(s *store.Store, ws string, data []byte) (added, skipped int
 	return added, skipped, nil
 }
 
+// boundedImportText only scans the rest of a long field if the cleaned
+// prefix cannot settle the answer. An extra complete rune witnesses that
+// later input cannot change the first limit runes, including trailing spaces.
+func boundedImportText(s string, limit int) string {
+	window := (limit + 1) * utf8.UTFMax
+	if len(s) > window {
+		prefix := model.StripInject(s[:window])
+		if utf8.ValidString(prefix) && utf8.RuneCountInString(prefix) > limit {
+			return model.LimitRunes(prefix, limit, "")
+		}
+	}
+	return model.LimitRunes(model.StripInject(s), limit, "")
+}
+
 // sanitizeImported validates and cleans one mapping from a backup.
 func sanitizeImported(m model.Mapping) (model.Mapping, bool) {
 	if !m.Protocol.Valid() {
@@ -182,17 +198,17 @@ func sanitizeImported(m model.Mapping) (model.Mapping, bool) {
 	}
 	out := model.Mapping{
 		ID:           "",
-		Name:         truncate(model.StripInject(m.Name), 100),
-		Group:        truncate(model.StripInject(m.Group), 50),
+		Name:         boundedImportText(m.Name, 100),
+		Group:        boundedImportText(m.Group, 50),
 		Enabled:      m.Enabled,
 		Protocol:     m.Protocol,
 		ListenPort:   m.ListenPort,
-		ServerNames:  truncate(model.StripInject(m.ServerNames), 500),
-		ListenPath:   truncate(model.StripInject(m.ListenPath), 200),
-		UpstreamHost: truncate(model.StripInject(m.UpstreamHost), 255),
+		ServerNames:  boundedImportText(m.ServerNames, 500),
+		ListenPath:   boundedImportText(m.ListenPath, 200),
+		UpstreamHost: boundedImportText(m.UpstreamHost, 255),
 		UpstreamPort: m.UpstreamPort,
-		TLSCertPath:  truncate(model.StripInject(m.TLSCertPath), 500),
-		TLSKeyPath:   truncate(model.StripInject(m.TLSKeyPath), 500),
+		TLSCertPath:  boundedImportText(m.TLSCertPath, 500),
+		TLSKeyPath:   boundedImportText(m.TLSKeyPath, 500),
 		RedirectHTTP: m.RedirectHTTP,
 		// Extra directives are the one field a user may write raw nginx
 		// in, by design; they are kept but never interpreted by the app.
@@ -202,7 +218,7 @@ func sanitizeImported(m model.Mapping) (model.Mapping, bool) {
 		ProxyPassURL:            m.ProxyPassURL,
 		HealthCheckEnabled:      m.HealthCheckEnabled,
 		HealthCheckIntervalSec:  clampInterval(m.HealthCheckIntervalSec),
-		HealthCheckTargetPath:   truncate(model.StripInject(m.HealthCheckTargetPath), 500),
+		HealthCheckTargetPath:   boundedImportText(m.HealthCheckTargetPath, 500),
 		HealthCheckExpectedCode: m.HealthCheckExpectedCode,
 		HealthStatus:            model.HealthUnknown,
 	}
@@ -224,40 +240,13 @@ func sanitizeImported(m model.Mapping) (model.Mapping, bool) {
 	return out, true
 }
 
-// truncate limits a string to n bytes without splitting a rune.
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
-}
-
 // clampInterval keeps a health-check interval sane.
 func clampInterval(sec int) int {
 	if sec < 5 {
 		return 30
 	}
-	if sec > 3600 {
-		return 3600
-	}
-	return sec
+	return min(sec, 3600)
 }
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// nowMillis is the timestamp the app stores.
-func nowMillis() int64 { return timeNowMillis() }
 
 // ErrEmptyBackup is returned for a backup from which nothing can be
 // imported: it carries mappings, but none survives the sanitizer.

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"testing"
 
@@ -40,20 +42,30 @@ type stamped struct {
 	seq     int
 }
 
-// seedSnapshots writes every stamp as a snapshot with exactly that
-// created_at, in the order given. The timestamp is set with SQL rather
-// than a replaced clock, so the test pins the ordering rule itself and
-// not the way a timestamp happens to be produced.
-func seedSnapshots(t rapid.TB, s *Store, stamps []stamped) {
+// 在同一个数据库里交替写入两台主机的快照。即使正文重复，也只给刚插入的行设定时间。
+func seedSnapshots(t *rapid.T, s *Store) []model.Snapshot {
 	t.Helper()
-	for _, st := range stamps {
-		if err := s.AddSnapshot(st.content, "prop"); err != nil {
-			t.Fatalf("adding snapshot %q: %v", st.content, err)
-		}
-		if _, err := s.db.Exec(`UPDATE config_snapshots SET created_at = ? WHERE content = ?`, st.at, st.content); err != nil {
-			t.Fatalf("stamping snapshot %q: %v", st.content, err)
-		}
+	if _, err := s.db.Exec(`INSERT INTO hosts (id, name, type, created_at) VALUES ('remote-test', '测试主机', 'remote', 0)`); err != nil {
+		t.Fatal(err)
 	}
+	var want []model.Snapshot
+	for i, st := range drawStamps(t) {
+		host := []string{localHostID, "remote-test"}[i%2]
+		sn := model.Snapshot{Content: fmt.Sprintf("conf-%d", i%3), Reason: "prop", CreatedAt: st.at}
+		if err := s.AddSnapshot(sn.Content, sn.Reason); err != nil {
+			t.Fatal(err)
+		}
+		err := s.db.QueryRow(`UPDATE config_snapshots SET host_id = ?, created_at = ?
+			WHERE rowid = last_insert_rowid() RETURNING id`, host, sn.CreatedAt).Scan(&sn.ID)
+		if err != nil || sn.ID == "" {
+			t.Fatalf("读取刚写入的快照 ID：%q，错误 %v", sn.ID, err)
+		}
+		want = append(want, sn)
+	}
+	// 时间相同时，较晚插入的排在前面。
+	slices.Reverse(want)
+	slices.SortStableFunc(want, func(a, b model.Snapshot) int { return cmp.Compare(b.CreatedAt, a.CreatedAt) })
+	return want
 }
 
 // wantOrder is the order the product promises: newest first, and among
@@ -71,26 +83,6 @@ func wantOrder(stamps []stamped) []string {
 		out[i] = st.content
 	}
 	return out
-}
-
-func contents(snaps []model.Snapshot) []string {
-	out := make([]string, len(snaps))
-	for i, sn := range snaps {
-		out[i] = sn.Content
-	}
-	return out
-}
-
-func sameStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // drawStamps builds stamps that deliberately collide: few distinct
@@ -113,16 +105,19 @@ func drawStamps(t *rapid.T) []stamped {
 func TestPropSnapshotsComeBackNewestFirstWithTiesBrokenByInsertion(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		s := openPropDB(t)
-		stamps := drawStamps(t)
-		seedSnapshots(t, s, stamps)
-
-		got, err := s.ListSnapshots(len(stamps))
-		if err != nil {
-			t.Fatalf("listing snapshots: %v", err)
-		}
-		want := wantOrder(stamps)
-		if !sameStrings(contents(got), want) {
-			t.Fatalf("order = %v, want %v", contents(got), want)
+		order := seedSnapshots(t, s)
+		for _, limit := range []int{-1, 0, 1, len(order), len(order) + 1, rapid.IntRange(0, len(order)).Draw(t, "limit")} {
+			got, err := s.ListSnapshots(limit)
+			if err != nil {
+				t.Fatalf("listing with limit %d: %v", limit, err)
+			}
+			want := order
+			if limit >= 0 && limit < len(order) {
+				want = order[:limit]
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("limit %d: order = %v, want %v", limit, got, want)
+			}
 		}
 	})
 }
@@ -130,23 +125,22 @@ func TestPropSnapshotsComeBackNewestFirstWithTiesBrokenByInsertion(t *testing.T)
 func TestPropTrimSnapshotsKeepsExactlyTheNewest(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		s := openPropDB(t)
-		stamps := drawStamps(t)
-		seedSnapshots(t, s, stamps)
-		keep := rapid.IntRange(0, len(stamps)+2).Draw(t, "keep")
+		order := seedSnapshots(t, s)
+		keep := rapid.IntRange(0, len(order)+2).Draw(t, "keep")
 
 		if err := s.TrimSnapshots(keep); err != nil {
 			t.Fatalf("trimming to %d: %v", keep, err)
 		}
-		got, err := s.ListSnapshots(len(stamps) + 2)
+		got, err := s.ListSnapshots(-1)
 		if err != nil {
 			t.Fatalf("listing after trim: %v", err)
 		}
-		want := wantOrder(stamps)
+		want := order
 		if keep < len(want) {
 			want = want[:keep]
 		}
-		if !sameStrings(contents(got), want) {
-			t.Fatalf("after trimming to %d of %d: %v, want %v", keep, len(stamps), contents(got), want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("after trimming to %d of %d: %v, want %v", keep, len(order), got, want)
 		}
 	})
 }

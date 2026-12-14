@@ -33,7 +33,7 @@ func (a *App) ResolveConfirm(ok bool) {
 	if c.Destructive {
 		action = "service"
 	}
-	a.runBackground(action, c.Run, false)
+	a.runBackground(action, c.Run, false, nil)
 }
 
 // ConfViewOpen reports whether the read-only current-configuration

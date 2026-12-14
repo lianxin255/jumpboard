@@ -133,25 +133,6 @@ func emptyGlyph(c *ui.Context, t Tokens, glyph string) {
 	})
 }
 
-// emptyGlyphIcon is emptyGlyph's mark: the SVG the empty state is about —
-// the Relay, a chat bubble — in the same badge, the product's own symbol
-// where a text glyph used to stand in for it.
-func emptyGlyphIcon(c *ui.Context, t Tokens, icon *ui.SVG) {
-	ui.Box(c).Size(36, 36).Radius(RadiusButton).Background(t.Accent.Alpha(0.14)).
-		Border(1, t.Accent.Alpha(0.28)).Children(func() {
-		ui.Column(c).Fill().Center().Children(func() {
-			ui.Icon(c, icon).Size(18, 18).TextColor(t.Accent)
-		})
-	})
-}
-
-// draftCardShell is one proposed mapping's card: the sunken surface the
-// AI panel and the chat page's preview section both draw a draft on.
-func draftCardShell(c *ui.Context, t Tokens) ui.Element {
-	return ui.Column(c).Gap(6).Padding(10).Radius(RadiusChip).
-		Background(t.Surface3).Border(1, t.Border)
-}
-
 // resultCard is the read-only card an AI answer lands on — a diagnosis or
 // an interpretation: the surface, the border, the radius, and room to
 // scroll inside.

@@ -10,17 +10,11 @@ import (
 
 // OpenForm opens the mapping form, empty or filled from m.
 func (a *App) OpenForm(m *model.Mapping) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.formEdit = m
-	if m != nil {
-		a.form = FormFromMapping(*m)
-	} else {
-		a.form = NewForm()
+	if m == nil {
+		a.openMappingForm(nil, NewForm())
+		return
 	}
-	a.formErrs = nil
-	a.formPortFix = 0
-	a.formOpen = true
+	a.openMappingForm(m, FormFromMapping(*m))
 }
 
 // OpenNewFormFrom opens an empty form prefilled from an existing value.
@@ -30,13 +24,7 @@ func (a *App) OpenForm(m *model.Mapping) {
 // as an edit would try to update a row that does not exist.
 func (a *App) OpenNewFormFrom(m model.Mapping) {
 	m.ID = ""
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.formEdit = nil
-	a.form = FormFromMapping(m)
-	a.formErrs = nil
-	a.formPortFix = 0
-	a.formOpen = true
+	a.openMappingForm(nil, FormFromMapping(m))
 }
 
 // OpenDraftForm opens the form for a draft, as an edit when the draft
@@ -51,21 +39,18 @@ func (a *App) OpenDraftForm(d AIDraft) {
 		return
 	}
 	original := *d.Original
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.formEdit = &original
-	a.form = FormFromMapping(d.Mapping)
-	a.formErrs = nil
-	a.formPortFix = 0
-	a.formOpen = true
+	a.openMappingForm(&original, FormFromMapping(d.Mapping))
 }
 
 // OpenFormFromTemplate opens the form prefilled by a template.
 func (a *App) OpenFormFromTemplate(t model.Template) {
+	a.openMappingForm(nil, FormFromTemplate(t))
+}
+
+func (a *App) openMappingForm(editing *model.Mapping, values FormValues) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.formEdit = nil
-	a.form = FormFromTemplate(t)
+	a.formEdit, a.form = editing, values
 	a.formErrs = nil
 	a.formPortFix = 0
 	a.formOpen = true
@@ -199,22 +184,24 @@ func (a *App) SaveFormAndApply() error {
 // suggestions come from the active scene — a rule written in one scene
 // is no reason for another scene's form to whisper its hosts.
 func (a *App) UpstreamHostSuggestions() []string {
-	mappings, err := a.Store.ListMappings(a.ActiveWorkspace())
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	out := make([]string, 0, 16)
-	for _, m := range mappings {
-		h := m.UpstreamHost
-		if h == "" || seen[h] {
-			continue
+	return a.cachedSuggestions(suggestionHosts, func(workspace string) []string {
+		mappings, err := a.Store.ListMappings(workspace)
+		if err != nil {
+			return nil
 		}
-		seen[h] = true
-		out = append(out, h)
-		if len(out) >= 20 {
-			break
+		seen := map[string]bool{}
+		out := make([]string, 0, 16)
+		for _, m := range mappings {
+			h := m.UpstreamHost
+			if h == "" || seen[h] {
+				continue
+			}
+			seen[h] = true
+			out = append(out, h)
+			if len(out) >= 20 {
+				break
+			}
 		}
-	}
-	return out
+		return out
+	})
 }

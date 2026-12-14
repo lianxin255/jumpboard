@@ -1,6 +1,12 @@
 package app
 
-import "testing"
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
 
 // hangUp must not clear a launch that is in flight.
 //
@@ -25,24 +31,34 @@ func TestHangUpKeepsStartingFlag(t *testing.T) {
 	}
 }
 
-// A launch that finishes — even by failing — must clear starting itself, or
-// the tab spins forever and never retries.
-func TestStartShellClearsStartingOnFailure(t *testing.T) {
-	v := &View{}
-	s := &tabSession{kind: termShell, starting: true, err: "boom"}
-
-	v.hangUp(s)
-	if !s.starting {
-		t.Fatal("setup: hangUp should have kept starting")
+// 终端库按进程缓存首次加载结果，用独立测试进程制造失败。
+func TestTerminalFailedShellLaunchCanRetry(t *testing.T) {
+	const child = "JUMPBOARD_TEST_MISSING_TERMINAL_LIB"
+	if os.Getenv(child) != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTerminalFailedShellLaunchCanRetry$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("启动失败后的会话状态：%v\n%s", err, output)
+		}
+		return
 	}
-
-	// The goroutine that ends a launch clears the flag; simulate its exit
-	// by way of the same locked step it uses.
-	v.termMu.Lock()
-	s.starting = false
-	v.termMu.Unlock()
-
-	if s.starting {
-		t.Error("starting stayed set after the launch ended")
+	t.Setenv("MYGO_GHOSTTY_VT", filepath.Join(t.TempDir(), "missing-library"))
+	changed := make(chan struct{}, 1)
+	v := &View{App: &App{OnChange: func() { changed <- struct{}{} }}}
+	for _, done := range []bool{false, true} {
+		for _, priorError := range []string{"", "上次的错误"} {
+			s := &tabSession{kind: termShell, done: done, err: priorError}
+			for attempt := 1; attempt <= 2; attempt++ {
+				v.startShell(s)
+				select {
+				case <-changed:
+				case <-time.After(5 * time.Second):
+					t.Fatalf("第 %d 次启动没有通知窗口", attempt)
+				}
+				if s.starting || s.term != nil || s.done || s.err == "" || s.err == "上次的错误" {
+					t.Fatalf("第 %d 次失败后 starting=%t term=%p done=%t err=%q", attempt, s.starting, s.term, s.done, s.err)
+				}
+			}
+		}
 	}
 }

@@ -1,11 +1,11 @@
 package e2e
 
 import (
+	"io"
 	"net"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -40,43 +40,35 @@ func TestTerminalShellRuns(t *testing.T) {
 	if err := tt.Click("新建会话"); err != nil {
 		t.Fatal(err)
 	}
-	// The shell starts off the frame (the library may be a first-run
-	// download); frames until the session answers with a prompt.
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		tt.Frame()
-		if tt.HasText("终端创建中") {
-			time.Sleep(50 * time.Millisecond)
-			continue
-		}
-		if !tt.HasText("终端不可用") {
-			break
-		}
-		t.Fatalf("the terminal should have started: %v", tt.Texts())
-	}
-	if tt.HasText("终端创建中") {
-		t.Fatalf("the shell never started: %v", tt.Texts())
-	}
+	checkShellOutput(t, tt, v, "jb-term-ok")
+}
 
-	// A click on the terminal gives it the keyboard focus — AutoFocus
-	// fights the sidebar tab the page was opened with — and then what is
-	// typed goes to the shell.
-	if r, ok := tt.Find("Terminal"); ok {
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
-	}
-	tt.Type("echo jb-term-ok")
-	tt.Key(0, ui.KeyEnter)
-	// Round-tripping a line through the shell; see waitTimeout for why
-	// this is generous on Windows.
-	deadline = time.Now().Add(waitTimeout)
-	for time.Now().Before(deadline) {
-		tt.Frame()
-		if strings.Contains(v.ShellTextForTest(), "jb-term-ok") {
-			return
+func checkShellOutput(t *testing.T, tt *ui.Tester, v *app.View, marker string) {
+	t.Helper()
+	waitFor(t, tt, "终端可接收输入", func() bool {
+		if tt.HasText("终端不可用") {
+			t.Fatalf("启动失败：%v", tt.Texts())
 		}
-		time.Sleep(20 * time.Millisecond)
+		_, ok := tt.Find("Terminal")
+		return ok
+	})
+	if err := tt.Click("Terminal"); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("the shell never echoed: %q", v.ShellTextForTest())
+	tt.Type("echo " + marker)
+	tt.Key(0, ui.KeyEnter)
+	waitFor(t, tt, "shell 输出独立的结果行", func() bool {
+		screen := v.ShellTextForTest()
+		for line := range strings.SplitSeq(screen, "\n") {
+			if strings.TrimSpace(line) == marker {
+				return true
+			}
+		}
+		if tt.HasText("shell 已退出") {
+			t.Fatalf("shell 已退出，未输出结果行：%q", screen)
+		}
+		return false
+	})
 }
 
 // TestTerminalProbeConnects drives the probe pane against a fake upstream:
@@ -96,16 +88,14 @@ func TestTerminalProbeConnects(t *testing.T) {
 		}
 		defer conn.Close()
 		_, _ = conn.Write([]byte("jb-probe-ready\r\n"))
-		buf := make([]byte, 256)
-		for {
-			n, err := conn.Read(buf)
-			if n > 0 && strings.Contains(string(buf[:n]), "probe-hello") {
-				_, _ = conn.Write([]byte("jb-probe-echo\r\n"))
-			}
-			if err != nil {
+		// 逐字节读，确保请求跨多次 Read 时同样成立。
+		var one [1]byte
+		for _, want := range []byte("probe-hello") {
+			if _, err := io.ReadFull(conn, one[:]); err != nil || one[0] != want {
 				return
 			}
 		}
+		_, _ = io.WriteString(conn, "jb-probe-echo\r\n")
 	}()
 
 	a := testApp(t)
@@ -145,21 +135,20 @@ func TestTerminalProbeConnects(t *testing.T) {
 
 	// What is typed goes to the port raw: the fake upstream echoes on the
 	// agreed word.
-	tt.Type("probe-hello")
-	tt.Key(0, ui.KeyEnter)
+	tt.Type("probe-")
+	tt.Type("hello")
 	waitFor(t, tt, "the upstream's answer", func() bool {
 		return strings.Contains(v.ProbeTextForTest(), "jb-probe-echo")
 	})
 
-	// The connection is news the log carries.
-	found := false
+	waitFor(t, tt, "对端关闭后提供重新连接", func() bool {
+		return tt.HasText("连接已断开") && tt.HasText("重新连接")
+	})
 	_, logs, _, _, _, _, _, _ := a.Snapshot()
-	for _, l := range logs {
-		if strings.Contains(l.Message, "端口探测已连接") {
-			found = true
+	for _, entry := range logs {
+		if strings.Contains(entry.Message, "端口探测已连接") {
+			return
 		}
 	}
-	if !found {
-		t.Error("the probe connection should be logged")
-	}
+	t.Error("缺少端口探测连接日志")
 }

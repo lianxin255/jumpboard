@@ -43,6 +43,10 @@ func TestPropAIWriteFailureIsReturned(t *testing.T) {
 		if err := a.SetAI(after, "new-model"); err == nil {
 			t.Fatal("存储已关闭，SetAI 仍声称保存成功")
 		}
+		// A refused write leaves the mirror on the value the store kept.
+		if a.AIBaseURL() != before || a.AIModel() != "old-model" {
+			t.Fatalf("a failed save moved the mirror to %q / %q", a.AIBaseURL(), a.AIModel())
+		}
 		s, err := store.Open(filepath.Join(a.Paths.DataDir, "data.db"))
 		if err != nil {
 			t.Fatal(err)

@@ -1,0 +1,62 @@
+; 静止的有限规则表，ID 按相等性比较。请求与表均允许重复。
+; 候选集合每个 ID 只计一次，missing 计尚未发现的不同候选。
+; 以下归纳步骤只证明集合筛选，不对 HTTP、JSON 或 200 行的提示窗口作假设。
+(set-logic ALL)
+(declare-sort ID 0)
+(declare-const q ID)
+(declare-const row ID)
+(declare-const requested (Array ID Bool))
+(declare-const prefix (Array ID Bool))
+(declare-const hits (Array ID Bool))
+(define-fun empty () (Array ID Bool) ((as const (Array ID Bool)) false))
+(define-fun scanned () (Array ID Bool) (store prefix row true))
+(define-fun updated () (Array ID Bool)
+  (ite (select requested row) (store hits row true) hits))
+; 空规则前缀中没有命中。追加一行后，命中仍等于候选集合与前缀的交集。
+(push)
+(assert (distinct (select empty q) (and (select requested q) (select empty q))))
+(check-sat)
+(pop)
+(push)
+(assert (= (select hits q) (and (select requested q) (select prefix q))))
+(assert (distinct (select updated q) (and (select requested q) (select scanned q))))
+(check-sat)
+(pop)
+; 计数初始化为候选数。将当前行的 ID 独立于其余候选计数：
+; 首次命中才减一，否则计数不变。其余 ID 的命中状态由上面的逐键步骤保持。
+(declare-const others Int)
+(assert (>= others 0))
+(define-fun pending ((found Bool)) Int
+  (+ others (ite (and (select requested row) (not found)) 1 0)))
+(push)
+(assert (distinct (pending (select updated row))
+  (- (pending (select hits row)) (ite (and (select requested row) (not (select hits row))) 1 0))))
+(check-sat)
+(pop)
+; 任取一个候选作为 row，总数为零便意味着这个候选已命中，后续扫描不再改变结果。
+(push)
+(assert (= (pending (select hits row)) 0))
+(assert (select requested row))
+(assert (not (select hits row)))
+(check-sat)
+(pop)
+; 直接建规则索引的分支：对请求中的任意键，全表成员资格等于上述交集。
+(push)
+(assert (select requested q))
+(assert (distinct (select prefix q) (and (select prefix q) (select requested q))))
+(check-sat)
+(pop)
+; 输出按回复从左到右扫描。可输出的键 = 在表中且此前尚未出现。
+; 初始已看集合为空。遇到一个键后将其移出可输出集合。
+(declare-const eligible (Array ID Bool))
+(declare-const visited (Array ID Bool))
+(push)
+(assert (distinct (select prefix q) (and (select prefix q) (not (select empty q)))))
+(check-sat)
+(pop)
+(push)
+(assert (= (select eligible q) (and (select prefix q) (not (select visited q)))))
+(assert (distinct (select (store eligible row false) q)
+  (and (select prefix q) (not (select (store visited row true) q)))))
+(check-sat)
+(pop)

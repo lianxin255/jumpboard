@@ -48,7 +48,7 @@ func TestPropNewEngineFailureRetiresLandedDiagnosis(t *testing.T) {
 					}
 				}
 				var gatewayFails atomic.Bool
-				g := &diagGateway{}
+				g := &replyGateway{reply: diagnosisReply}
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if gatewayFails.Load() {
 						http.Error(w, "diagnosis unavailable", http.StatusInternalServerError)

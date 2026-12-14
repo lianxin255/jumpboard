@@ -138,7 +138,7 @@ func (v *View) formDialog(c *ui.Context, t Tokens, editing *model.Mapping, f For
 						ui.TextInput(c, &f.Name).AutoFocus().Placeholder("例如：内网 MySQL").Grow(1)
 					}).Grow(1)
 					fld("分组", "", func() {
-						ui.Autocomplete(c, &f.Group, v.App.GroupSuggestions()).
+						ui.Autocomplete(c, &f.Group, suggestionsForInput(f.Group, a.GroupSuggestions)).
 							Placeholder("可选，如 数据库").Width(220)
 					})
 				})
@@ -208,7 +208,7 @@ func (v *View) formDialog(c *ui.Context, t Tokens, editing *model.Mapping, f For
 							// typing: an internal network has a handful
 							// of servers, so the ones already in use
 							// suggest themselves here.
-							e := ui.Autocomplete(c, &f.UpstreamHost, v.App.UpstreamHostSuggestions()).
+							e := ui.Autocomplete(c, &f.UpstreamHost, suggestionsForInput(f.UpstreamHost, a.UpstreamHostSuggestions)).
 								Label("上游主机").Placeholder("192.168.1.10")
 							if msg := errs["UpstreamHost"]; msg != "" {
 								e.Error(msg)
@@ -304,7 +304,8 @@ func (v *View) formDialog(c *ui.Context, t Tokens, editing *model.Mapping, f For
 		ui.Divider(c)
 		// 保存还在跑时两个按钮禁用。⌘S 仍会走到忙碌保护，由它说明这一步没有执行。
 		// 未命名的动作忙碌时不报名字，所以看 busy 位而不是 BusyAction。
-		_, _, _, _, _, _, busy, _ := a.Snapshot()
+		// 每帧只取这一位：整份状态的副本会把规则、日志和配置快照都复制一遍。
+		busy := a.Busy()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "「保存」只入库；「应用配置」保存并生效").FontSize(CaptionSize).TextColor(t.Muted)
 			ui.Spacer(c)
@@ -330,6 +331,14 @@ func (v *View) formDialog(c *ui.Context, t Tokens, editing *model.Mapping, f For
 	if !open {
 		a.CloseForm()
 	}
+}
+
+// Autocomplete only matches options when the input contains non-space text.
+func suggestionsForInput(query string, load func() []string) []string {
+	if strings.TrimSpace(query) == "" {
+		return nil
+	}
+	return load()
 }
 
 // directiveChip is a quick-insert for the extra-directives box.
@@ -554,7 +563,7 @@ func (v *View) toast(c *ui.Context, t Tokens) {
 	// news of it. It holds longer than a plain report, because reading it
 	// and deciding is the point.
 	if st.Undo != nil && st.Undo.Label != "" {
-		c.ToastAction(text, st.Undo.Label, v.App.UndoStatus)
+		c.ToastAction(text, st.Undo.Label, func() { v.App.undo(st.Undo) })
 		c.After(8 * time.Second)
 		v.App.ClearStatusSoon(st.At)
 		return

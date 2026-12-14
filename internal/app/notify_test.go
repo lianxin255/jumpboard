@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/lianxin255/jumpboard/internal/model"
-	"github.com/lianxin255/jumpboard/internal/paths"
 	"github.com/lianxin255/jumpboard/internal/services"
 )
 
@@ -42,17 +41,7 @@ func (r *recorder) last() string {
 // throwaway data directory like the e2e harness.
 func notifiedApp(t *testing.T) (*App, *recorder) {
 	t.Helper()
-	t.Setenv("JUMPBOARD_DATA_ROOT", t.TempDir())
-	t.Setenv("JUMPBOARD_NO_KEYCHAIN", "1")
-	p, err := paths.Resolve()
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := New(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
+	a := newTestApp(t)
 	rec := &recorder{}
 	a.Notify = rec.notify
 	return a, rec

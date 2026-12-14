@@ -2,7 +2,6 @@ package app
 
 import (
 	"github.com/egoist/mygo/ui"
-	"github.com/lianxin255/jumpboard/internal/model"
 )
 
 // The hooks below exist for the end-to-end tests, like the app package's
@@ -44,16 +43,6 @@ func (v *View) ShellTextForTest() string { return v.firstTabText(termShell) }
 // ProbeTextForTest is the probe session's screen and scrollback, "" when
 // no probe is connected.
 func (v *View) ProbeTextForTest() string { return v.firstTabText(termProbe) }
-
-// SerialTextForTest is the serial session's screen and scrollback, "" when
-// no serial port is open.
-func (v *View) SerialTextForTest() string { return v.firstTabText(termSerial) }
-
-// NewTabForTest opens a tab the way 新建会话 would, so a test can drive a
-// session without walking the picker.
-func (v *View) NewTabForTest(kind termKind, mappings []model.Mapping) {
-	v.newTab(kind, mappings)
-}
 
 // ActiveTabForTest is the tab the page would draw.
 func (v *View) ActiveTabForTest() *tabSession {

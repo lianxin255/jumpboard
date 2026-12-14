@@ -85,8 +85,15 @@ func (s *Store) AddLog(level model.LogLevel, source model.LogSource, message str
 
 // ListLogs returns the most recent entries, newest first.
 func (s *Store) ListLogs(limit int) ([]model.LogEntry, error) {
-	rows, err := s.db.Query(`SELECT rowid, level, source, message, timestamp
-		FROM app_logs ORDER BY timestamp DESC, rowid DESC LIMIT ?`, limit)
+	// The host/time index covers both branches. Rank IDs before reading
+	// messages, which can be much larger than the requested window.
+	rows, err := s.db.Query(`WITH newest AS (
+		SELECT rowid AS seq, timestamp FROM app_logs WHERE host_id IS NULL
+		UNION ALL SELECT rowid, timestamp FROM app_logs WHERE host_id IS NOT NULL
+		ORDER BY timestamp DESC, seq DESC LIMIT ?)
+		SELECT n.seq, l.level, l.source, l.message, n.timestamp
+		FROM newest AS n JOIN app_logs AS l ON l.rowid = n.seq
+		ORDER BY n.timestamp DESC, n.seq DESC`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -117,12 +124,14 @@ func (s *Store) ClearLogs() error {
 	return err
 }
 
-// TrimLogs keeps only the newest keep entries.
+// TrimLogs keeps the newest entries. A negative limit keeps all rows.
+// Selecting the overflow avoids sorting the retained history on every trim.
 func (s *Store) TrimLogs(keep int) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.db.Exec(`DELETE FROM app_logs WHERE rowid NOT IN (
-		SELECT rowid FROM app_logs ORDER BY timestamp DESC, rowid DESC LIMIT ?)`, keep)
+	_, err := s.db.Exec(`DELETE FROM app_logs WHERE rowid IN (
+		SELECT rowid FROM app_logs ORDER BY timestamp, rowid
+		LIMIT CASE WHEN ? < 0 THEN 0 ELSE max(0, (SELECT COUNT(*) FROM app_logs) - ?) END)`, keep, keep)
 	return err
 }
 
@@ -139,8 +148,14 @@ func (s *Store) AddSnapshot(content, reason string) error {
 
 // ListSnapshots returns the newest snapshots.
 func (s *Store) ListSnapshots(limit int) ([]model.Snapshot, error) {
-	rows, err := s.db.Query(`SELECT id, content, reason, created_at FROM config_snapshots
-		ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
+	// 先选出最新的行，避免选取过程中携带大段配置正文。
+	rows, err := s.db.Query(`WITH newest AS MATERIALIZED (
+		SELECT rowid AS seq, created_at FROM config_snapshots
+		ORDER BY created_at DESC, seq DESC LIMIT ?
+	)
+	SELECT s.id, s.content, s.reason, n.created_at
+	FROM newest n JOIN config_snapshots s ON s.rowid = n.seq
+	ORDER BY n.created_at DESC, n.seq DESC`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -154,17 +169,6 @@ func (s *Store) ListSnapshots(limit int) ([]model.Snapshot, error) {
 		out = append(out, sn)
 	}
 	return out, rows.Err()
-}
-
-// GetSnapshot returns one snapshot.
-func (s *Store) GetSnapshot(id string) (model.Snapshot, error) {
-	var sn model.Snapshot
-	err := s.db.QueryRow(`SELECT id, content, reason, created_at FROM config_snapshots WHERE id = ?`, id).
-		Scan(&sn.ID, &sn.Content, &sn.Reason, &sn.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.Snapshot{}, ErrNotFound
-	}
-	return sn, err
 }
 
 // TrimSnapshots keeps the newest keep snapshots.
@@ -200,20 +204,7 @@ func (s *Store) ListWhitelist() ([]model.WhitelistEntry, error) {
 
 // EnabledWhitelistIPs returns the addresses a configuration should allow.
 func (s *Store) EnabledWhitelistIPs() ([]string, error) {
-	rows, err := s.db.Query(`SELECT ip FROM ip_whitelist WHERE enabled = 1 ORDER BY created_at`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var ip string
-		if err := rows.Scan(&ip); err != nil {
-			return nil, err
-		}
-		out = append(out, ip)
-	}
-	return out, rows.Err()
+	return collectStrings(s.db.Query(`SELECT ip FROM ip_whitelist WHERE enabled = 1 ORDER BY created_at`))
 }
 
 // AddWhitelist allows an address.

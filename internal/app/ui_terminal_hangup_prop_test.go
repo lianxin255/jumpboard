@@ -1,9 +1,8 @@
 package app
 
 import (
-	"fmt"
 	"reflect"
-	"strings"
+	"slices"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -37,22 +36,13 @@ func TestPropHangUpOnlyClearsTerminal(t *testing.T) {
 		// term stays nil: a live terminal needs a PTY, and the point here is
 		// what hangUp must leave alone.
 		want := *s
-		want.term = nil
+		want.serialPorts = slices.Clone(s.serialPorts)
 
 		v := &View{}
 		v.hangUp(s)
 
 		if !reflect.DeepEqual(s, &want) {
-			// The fields are unexported, so they are compared as printed.
-			got, ref := reflect.ValueOf(s).Elem(), reflect.ValueOf(&want).Elem()
-			var changed []string
-			for i := range got.NumField() {
-				before, after := fmt.Sprintf("%#v", ref.Field(i)), fmt.Sprintf("%#v", got.Field(i))
-				if before != after {
-					changed = append(changed, fmt.Sprintf("%s: want %s, got %s", got.Type().Field(i).Name, before, after))
-				}
-			}
-			t.Fatalf("hangUp changed %s", strings.Join(changed, "; "))
+			t.Fatalf("hangUp changed session: before=%+v after=%+v", want, *s)
 		}
 	})
 }

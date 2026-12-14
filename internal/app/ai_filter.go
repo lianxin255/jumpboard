@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ func (a *App) AskAIFilter(query string) error {
 	}
 	a.filterBusy, a.filterErr = true, ""
 	a.filterQuery, a.filterRationale, a.filterIDs = "", "", nil
+	a.filterGen++
 	a.mu.Unlock()
 
 	// The whole table is read from the store, not from what the search
@@ -60,23 +62,16 @@ func (a *App) AskAIFilter(query string) error {
 	if err != nil {
 		a.filterErr, a.filterQuery, a.filterRationale, a.filterIDs = err.Error(), "", "", nil
 	} else {
-		// The model's ids are intersected with the mappings that exist:
-		// one the ai layer's list did not stop — a mapping deleted while
-		// the request was out — must not quietly empty the table.
-		live := make(map[string]bool, len(mappings))
-		for _, m := range mappings {
-			live[m.ID] = true
-		}
+		// FilterMappings has already intersected the reply with the requested rows.
 		ids := make(map[string]bool, len(res.IDs))
 		for _, id := range res.IDs {
-			if live[id] {
-				ids[id] = true
-			}
+			ids[id] = true
 		}
 		hits = len(ids)
 		a.filterErr = ""
 		a.filterQuery, a.filterRationale, a.filterIDs = query, res.Rationale, ids
 	}
+	a.filterGen++
 	a.mu.Unlock()
 	if err != nil {
 		a.Log.Warn("AI 筛选失败: %v", err)
@@ -94,15 +89,19 @@ func (a *App) AskAIFilter(query string) error {
 // The set is copied, so a frame can walk it without holding the lock
 // and without the power to change it.
 func (a *App) AIFilterState() (busy bool, errText string, query, rationale string, ids map[string]bool) {
+	busy, errText, query, rationale, ids, _ = a.aiFilter()
+	return busy, errText, query, rationale, maps.Clone(ids)
+}
+
+// aiFilter is the frame's read of the same state, without the copy: the
+// set is replaced whole whenever the filter changes, so a frame can read
+// it once the lock is gone, and key on the generation what it derives
+// from it. A frame that needs to keep or change the set goes through
+// AIFilterState instead.
+func (a *App) aiFilter() (busy bool, errText, query, rationale string, ids map[string]bool, generation uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.filterIDs != nil {
-		ids = make(map[string]bool, len(a.filterIDs))
-		for id, on := range a.filterIDs {
-			ids[id] = on
-		}
-	}
-	return a.filterBusy, a.filterErr, a.filterQuery, a.filterRationale, ids
+	return a.filterBusy, a.filterErr, a.filterQuery, a.filterRationale, a.filterIDs, a.filterGen
 }
 
 // ClearAIFilter puts the table back to every row, for the 清除筛选
@@ -112,8 +111,9 @@ func (a *App) AIFilterState() (busy bool, errText string, query, rationale strin
 // the click that started it asked for.
 func (a *App) ClearAIFilter() {
 	a.mu.Lock()
-	a.filterBusy, a.filterErr = false, ""
+	a.filterErr = ""
 	a.filterQuery, a.filterRationale, a.filterIDs = "", "", nil
+	a.filterGen++
 	a.mu.Unlock()
 	a.notify()
 }

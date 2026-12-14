@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"github.com/egoist/mygo/ui"
 	"github.com/lianxin255/jumpboard/internal/app/icons"
 	"github.com/lianxin255/jumpboard/internal/model"
@@ -60,7 +59,7 @@ func (v *View) workspaceChips(c *ui.Context, t Tokens, busy bool) {
 		Children(func() {
 			ui.Icon(c, icons.Relay).Size(15, 15).TextColor(t.FG2)
 			ui.Text(c, "场景").FontSize(NoteSize).TextColor(t.FG2)
-			ui.Text(c, a.WorkspaceName(selected)).FontSize(BodySize).FontWeight(500).TextColor(t.FG)
+			ui.Text(c, workspaceName(list, selected)).FontSize(BodySize).FontWeight(500).TextColor(t.FG)
 			ui.Spacer(c)
 			ui.Text(c, "⌄").FontSize(NoteSize).TextColor(t.FG2)
 		})
@@ -69,6 +68,7 @@ func (v *View) workspaceChips(c *ui.Context, t Tokens, busy bool) {
 			Border(1, t.Border).Shadow(0, 8, 24, 0, t.Shadow).MinWidth(250)
 		ui.Text(c, "切换整套映射，当前改动会保留").FontSize(CaptionSize).
 			TextColor(t.FG2).Padding(4, 8, 8, 8)
+		counts := a.MappingCountsByWorkspace()
 		for _, w := range list {
 			w := w
 			on := w.ID == active
@@ -88,11 +88,7 @@ func (v *View) workspaceChips(c *ui.Context, t Tokens, busy bool) {
 					return 400
 				}()).TextColor(t.FG)
 				ui.Spacer(c)
-				count := 0
-				if rules, err := a.Store.ListMappings(w.ID); err == nil {
-					count = len(rules)
-				}
-				ui.Textf(c, "%d 条规则", count).FontSize(CaptionSize).TextColor(t.FG2)
+				ui.Textf(c, "%d 条规则", counts[w.ID]).FontSize(CaptionSize).TextColor(t.FG2)
 				if on {
 					ui.Text(c, "当前").FontSize(CaptionSize).TextColor(t.Accent)
 				}
@@ -107,16 +103,6 @@ func (v *View) workspaceChips(c *ui.Context, t Tokens, busy bool) {
 		Tooltip("在设置里新建、改名、删除场景").Clicked() {
 		a.SetPage(PageSettings)
 	}
-}
-
-// sceneChipStyle is kept for the scene chip's color contract in tests;
-// the workspace control itself is now the select above.
-func sceneChipStyle(e ui.Element, t Tokens, on bool) ui.Element {
-	if on {
-		return e.FontWeight(500).TextColor(t.Accent).
-			Background(t.AccentSoft).Border(1, t.AccentLine)
-	}
-	return chipQuiet(e.TextColor(t.FG2), t)
 }
 
 // groupChips is the group filter under the search box: 全部, then one chip
@@ -166,12 +152,103 @@ func distinctGroups(mappings []model.Mapping) []string {
 	return out
 }
 
-// filterMappings keeps the rules the search and the filters let through.
-// A group of "" lets every group by, grouped and ungrouped alike.
-func filterMappings(all []model.Mapping, query string, filter int, group string) []model.Mapping {
+// tableRowsKey names one filtered list: the rule book's generation and
+// the three things the user narrows it with.
+type tableRowsKey struct {
+	generation uint64
+	query      string
+	filter     int
+	group      string
+}
+
+// tableRows is the table's list for this frame. The same key returns the
+// list the last frame built; the key is written only after the new list
+// is in place, so a frame that sees a key always finds the rows it names.
+// The returned slice is the view's: callers read it, never append to it.
+func (v *View) tableRows(mappings []model.Mapping, generation uint64) []model.Mapping {
+	key := tableRowsKey{generation, v.query, v.filter, v.groupFilter}
+	if v.rowsKey != key {
+		var hay []string
+		if strings.TrimSpace(key.query) != "" {
+			hay = v.searchIndex(mappings, generation)
+		}
+		v.rows = filterRules(mappings, hay, key.query, key.filter, key.group)
+		v.rowsKey = key
+	}
+	return v.rows
+}
+
+// searchIndex is the rule book's search text, built the first time a
+// generation is searched: each keystroke after it matches against text
+// that is already lowercase instead of building it for every rule again.
+func (v *View) searchIndex(mappings []model.Mapping, generation uint64) []string {
+	if v.hayGen != generation {
+		v.hay, v.hayGen = ruleHaystacks(mappings), generation
+	}
+	return v.hay
+}
+
+// tableGroups is the chip row's group list, rebuilt when the rules change.
+// The returned slice is the view's: callers read it, never append to it.
+func (v *View) tableGroups(mappings []model.Mapping, generation uint64) []string {
+	if v.groupsGen != generation {
+		v.groups = distinctGroups(mappings)
+		v.groupsGen = generation
+	}
+	return v.groups
+}
+
+// liveMappingIDs is the set of ids the rule book still holds. The map is
+// the view's: callers only look ids up in it.
+func (v *View) liveMappingIDs(mappings []model.Mapping, generation uint64) map[string]bool {
+	if v.liveGen != generation {
+		live := make(map[string]bool, len(mappings))
+		for _, m := range mappings {
+			live[m.ID] = true
+		}
+		v.live, v.liveGen = live, generation
+	}
+	return v.live
+}
+
+// aiRowsKey names one narrowed list: the rows it cut down and the
+// publication of the filter that named what stays.
+type aiRowsKey struct {
+	rows   tableRowsKey
+	filter uint64
+}
+
+// aiNarrowed keeps the rows a landed AI filter named. The set is the
+// app's own publication, read only; the returned slice is the view's.
+func (v *View) aiNarrowed(rows []model.Mapping, ids map[string]bool, generation uint64) []model.Mapping {
+	key := aiRowsKey{v.rowsKey, generation}
+	if v.aiRowsKey != key {
+		kept := make([]model.Mapping, 0, len(rows))
+		for _, m := range rows {
+			if ids[m.ID] {
+				kept = append(kept, m)
+			}
+		}
+		v.aiRows, v.aiRowsKey = kept, key
+	}
+	return v.aiRows
+}
+
+// filterRules keeps the rules the search and the filters let through.
+// A group of "" lets every group by, grouped and ungrouped alike. hay
+// holds each rule's search text in the rule's own position; a search
+// with no text built yet builds it for the whole book.
+func filterRules(all []model.Mapping, hay []string, query string, filter int, group string) []model.Mapping {
 	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" && filter == 0 && group == "" {
+		return all
+	}
+	if q != "" && len(hay) != len(all) {
+		hay = ruleHaystacks(all)
+	}
 	out := make([]model.Mapping, 0, len(all))
-	for _, m := range all {
+	for i := range all {
+		m := &all[i]
 		if group != "" && m.Group != group {
 			continue
 		}
@@ -185,15 +262,27 @@ func filterMappings(all []model.Mapping, query string, filter int, group string)
 				continue
 			}
 		}
-		if q != "" {
-			listen, _ := localListenLabel(m)
-			hay := strings.ToLower(fmt.Sprintf("%s %s %s %s %d %s",
-				m.Name, m.ServerNames, m.UpstreamHost, listen, m.UpstreamPort, m.Protocol))
-			if !strings.Contains(hay, q) {
-				continue
-			}
+		if q != "" && !strings.Contains(hay[i], q) {
+			continue
 		}
-		out = append(out, m)
+		out = append(out, *m)
+	}
+	return out
+}
+
+// ruleHaystack is a rule's search text, lowercased: its name, domains,
+// upstream host, listen address, upstream port and protocol.
+func ruleHaystack(m model.Mapping) string {
+	listen, _ := localListenLabel(m)
+	return strings.ToLower(m.Name + " " + m.ServerNames + " " + m.UpstreamHost + " " +
+		listen + " " + strconv.Itoa(m.UpstreamPort) + " " + string(m.Protocol))
+}
+
+// ruleHaystacks is ruleHaystack for a whole rule book, in its order.
+func ruleHaystacks(all []model.Mapping) []string {
+	out := make([]string, len(all))
+	for i := range all {
+		out[i] = ruleHaystack(all[i])
 	}
 	return out
 }

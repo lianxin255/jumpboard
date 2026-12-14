@@ -24,10 +24,8 @@ func (a *App) DeleteMapping(id string) error {
 
 // SetMappingEnabled turns one mapping on or off.
 //
-// Dirty is marked before the operation log write: the store change is
-// what makes the running configuration stale, and a waiter that only
-// watches Enabled must not observe the flip before Dirty is set
-// (Windows scheduling made that race fail TestToggleMapping).
+// The store commits first, then the app marks Dirty before logging.
+// A reader checking both fields can observe the gap between the two writes.
 func (a *App) SetMappingEnabled(id string, on bool) error {
 	m, err := a.Store.GetMapping(id)
 	if err != nil {

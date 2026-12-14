@@ -263,18 +263,6 @@ func (f *FormValues) Validate() (model.Mapping, map[string]string, bool) {
 	return m, errs, len(errs) == 0
 }
 
-// from the protocol's usual one.
-func (f FormValues) ListenPortSuggest() int {
-	proto := protocolFromLabel(f.Protocol)
-	switch proto {
-	case model.HTTP:
-		return 8080
-	case model.HTTPS:
-		return 8443
-	}
-	return 9000
-}
-
 // sanitizeGroup readies the group label for the store: trimmed, and no
 // longer than fifty runes — the length the import path caps groups at, so
 // a typed group and an imported one obey the same limit. The name gets
@@ -293,20 +281,75 @@ func sanitizeGroup(s string) string {
 // is most likely to join. First-seen order — the order the mappings page's
 // filter chips show them in.
 func (a *App) GroupSuggestions() []string {
-	mappings, err := a.Store.ListMappings(a.ActiveWorkspace())
-	if err != nil {
+	return a.cachedSuggestions(suggestionGroups, func(workspace string) []string {
+		groups, err := a.Store.MappingGroups(workspace)
+		if err != nil {
+			return nil
+		}
+		return groups
+	})
+}
+
+type suggestionKind uint8
+
+const (
+	suggestionGroups suggestionKind = iota
+	suggestionHosts
+	suggestionKindCount
+)
+
+type suggestionCacheEntry struct {
+	workspace string
+	version   uint64
+	values    []string
+	valid     bool
+}
+
+// cachedSuggestions avoids rescanning the rule table on every frame while
+// an autocomplete popup is open. The store's rule epoch advances on every
+// write that can change a rule, including one through DB(), so the cache
+// keeps the direct-call contract the tests rely on without a database
+// round trip per frame. Traffic going into the log does not reach it.
+func (a *App) cachedSuggestions(kind suggestionKind, load func(string) []string) []string {
+	workspace := a.ActiveWorkspace()
+	before := a.Store.RuleEpoch()
+	a.mu.Lock()
+	entry := a.suggestionCache[kind]
+	a.mu.Unlock()
+	if entry.valid && entry.workspace == workspace && entry.version == before {
+		return cloneSuggestions(entry.values)
+	}
+
+	// Pass the scene captured with the version stamp. Reading it again in
+	// the loader would let a scene switch make the values and cache key
+	// describe different scenes.
+	values := load(workspace)
+	if values == nil {
+		return values
+	}
+	if a.Store.RuleEpoch() != before {
+		// The scan overlapped a write. Do not publish it as current; the
+		// next call sees the newer version and reloads.
+		return values
+	}
+	a.mu.Lock()
+	if a.activeWS == workspace {
+		a.suggestionCache[kind] = suggestionCacheEntry{
+			workspace: workspace,
+			version:   before,
+			values:    cloneSuggestions(values),
+			valid:     true,
+		}
+	}
+	a.mu.Unlock()
+	return values
+}
+
+func cloneSuggestions(values []string) []string {
+	if values == nil {
 		return nil
 	}
-	seen := map[string]bool{}
-	out := make([]string, 0, 8)
-	for _, m := range mappings {
-		if m.Group == "" || seen[m.Group] {
-			continue
-		}
-		seen[m.Group] = true
-		out = append(out, m.Group)
-	}
-	return out
+	return append(make([]string, 0, len(values)), values...)
 }
 
 func itoa(n int) string {

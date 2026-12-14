@@ -3,6 +3,7 @@ package app
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/lianxin255/jumpboard/internal/model"
 	"sync"
 	"time"
 )
@@ -21,6 +22,26 @@ type View struct {
 	// query it is the view's own: it narrows what the table shows, not what
 	// the app holds.
 	groupFilter string
+	// The table's inputs, kept from the frame before. Each entry is keyed
+	// by the rule book's generation, which Reload moves whenever it
+	// publishes new rules: a frame that redraws the same search gets the
+	// same rows without walking the whole book again.
+	rows      []model.Mapping
+	rowsKey   tableRowsKey
+	groups    []string
+	groupsGen uint64
+	// live holds the ids the rule book still has, for dropping chosen
+	// rows that are gone. It is built only while a choice is open.
+	live    map[string]bool
+	liveGen uint64
+	// hay is each published rule's search text, in the rule's position,
+	// built on the first search of its generation.
+	hay    []string
+	hayGen uint64
+	// aiRows is the table's list under a landed AI filter, rebuilt when
+	// the rows it narrowed or the filter's own publication move.
+	aiRows    []model.Mapping
+	aiRowsKey aiRowsKey
 	// aiFilterPrompt is what the natural language filter's input holds.
 	// The ask and its answer live in the app, like the busy state of
 	// every other AI path; this is only the text, with v.query's

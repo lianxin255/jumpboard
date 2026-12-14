@@ -2,8 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,59 +9,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/lianxin255/jumpboard/internal/model"
+	"github.com/lianxin255/jumpboard/internal/testport"
 )
 
-// diagGateway is an in-process AI endpoint for the diagnosis tests: it
-// records the request body and answers with a small usable advice.
-type diagGateway struct {
-	mu   sync.Mutex
-	body []byte
-}
-
-func (g *diagGateway) handler(w http.ResponseWriter, r *http.Request) {
-	b, _ := io.ReadAll(r.Body)
-	g.mu.Lock()
-	g.body = b
-	g.mu.Unlock()
-	content := `{"summary":"端口被占用","causes":["已有进程监听"],` +
-		`"steps":[{"title":"查占用","detail":"用 lsof 查","command":"lsof -i :9000"}]}`
-	reply, _ := json.Marshal(map[string]any{
-		"choices": []any{map[string]any{"message": map[string]any{"content": content}}},
-	})
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(reply)
-}
-
-// content returns the user message of the captured request.
-func (g *diagGateway) content(t *testing.T) string {
-	t.Helper()
-	g.mu.Lock()
-	body := g.body
-	g.mu.Unlock()
-	if body == nil {
-		t.Fatal("the gateway saw no request")
-	}
-	var req struct {
-		Messages []struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range req.Messages {
-		if m.Role == "user" {
-			return m.Content
-		}
-	}
-	t.Fatal("no user message in the request")
-	return ""
-}
+const diagnosisReply = `{"summary":"端口被占用","causes":["已有进程监听"],` +
+	`"steps":[{"title":"查占用","detail":"用 lsof 查","command":"lsof -i :9000"}]}`
 
 // heldPort returns a port this test holds open until cleanup, so the
 // engine cannot bind it.
@@ -77,23 +30,15 @@ func heldPort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// sparePort returns a port the OS currently has free. It draws below the
-// ephemeral range: a port the kernel just handed out can be handed to
-// another process before the caller re-listens on it, which flaked the
-// conflict tests.
+// sparePort returns a port the OS currently has free, drawn from below the
+// ephemeral range for the reasons given in internal/testport.
 func sparePort(t *testing.T) int {
 	t.Helper()
-	for i := 0; i < 50; i++ {
-		port := 1024 + rand.IntN(31000)
-		l, err := net.Listen("tcp", ":"+strconv.Itoa(port))
-		if err != nil {
-			continue
-		}
-		_ = l.Close()
-		return port
+	port, err := testport.TCP()
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("could not find a free port")
-	return 0
+	return port
 }
 
 // TestDiagnoseFailureAssemblesContext pins what the diagnosis is built
@@ -122,12 +67,7 @@ func TestDiagnoseFailureAssemblesContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g := &diagGateway{}
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
+	g := serveAIReply(t, a, diagnosisReply)
 	if err := a.DiagnoseFailure("apply"); err != nil {
 		t.Fatalf("DiagnoseFailure: %v", err)
 	}
@@ -170,12 +110,7 @@ func TestDiagnoseFailureCheckKind(t *testing.T) {
 		t.Fatalf("FailKind = %q, want check", kind)
 	}
 
-	g := &diagGateway{}
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
+	g := serveAIReply(t, a, diagnosisReply)
 	if err := a.DiagnoseFailure("check"); err != nil {
 		t.Fatal(err)
 	}
@@ -192,12 +127,7 @@ func TestDiagnoseFailureNeedsFailure(t *testing.T) {
 		!strings.Contains(err.Error(), "还没有配置 AI 服务") {
 		t.Fatalf("without AI: %v", err)
 	}
-	g := &diagGateway{}
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
+	serveAIReply(t, a, diagnosisReply)
 	if err := a.DiagnoseFailure("apply"); err == nil ||
 		!strings.Contains(err.Error(), "还没有可诊断的失败") {
 		t.Fatalf("without a failure: %v", err)
@@ -236,12 +166,7 @@ func TestDiagnoseFailureUnreadableAccessLog(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Remove(logPath) })
 
-	g := &diagGateway{}
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
+	g := serveAIReply(t, a, diagnosisReply)
 	if err := a.DiagnoseFailure("apply"); err != nil {
 		t.Fatalf("an unreadable log should not fail the diagnosis: %v", err)
 	}
@@ -266,12 +191,7 @@ func TestDiagnoseFailureNewFailureClearsAdvice(t *testing.T) {
 		t.Fatal("applying onto a taken port should fail")
 	}
 
-	g := &diagGateway{}
-	srv := httptest.NewServer(http.HandlerFunc(g.handler))
-	t.Cleanup(srv.Close)
-	if err := a.SetAI(srv.URL, "test-model"); err != nil {
-		t.Fatal(err)
-	}
+	serveAIReply(t, a, diagnosisReply)
 	if err := a.DiagnoseFailure("apply"); err != nil {
 		t.Fatal(err)
 	}

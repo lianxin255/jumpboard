@@ -81,8 +81,8 @@ func pluralMappings(n int) string {
 }
 
 // flyoutView draws the panel: the state summary, the recent mappings,
-// and the actions. All data is read through App.Snapshot, which copies
-// under the app's lock, so the frame never races the background work.
+// and the actions. MappingState publishes new slices under the app's
+// lock, so this frame never races the background work.
 //
 // The panel is a glance, not a dashboard: it is drawn when it opens and
 // after that only when a button asks for a frame. An action closes it —
@@ -90,7 +90,7 @@ func pluralMappings(n int) string {
 // up; the next open reads the state fresh.
 func (d *Dock) flyoutView(c *ui.Context) {
 	t := c.Theme()
-	mappings, _, _, _, engine, dirty, _, _ := d.app.Snapshot()
+	mappings, _, engine, dirty := d.app.MappingState()
 	headline, detail := flyoutSummary(engine, mappings, dirty)
 	down := 0
 	for _, m := range mappings {

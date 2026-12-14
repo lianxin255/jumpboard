@@ -25,24 +25,19 @@ import (
 
 // httpForwarder is a listening HTTP or HTTPS server.
 type httpForwarder struct {
-	srv   *http.Server
-	ln    net.Listener
-	port  int
-	proto model.Protocol
-	idle  time.Duration
+	srv *http.Server
 	// config is what the server was started to serve. An apply that would
 	// produce the same config on this port keeps the server instead of
 	// closing and rebinding it, so an edit elsewhere in the table does not
 	// drop the connections this port is carrying.
 	config webConfig
-	// routesMu guards routes, which stats reads while the server's own
-	// goroutines may be done with it.
-	routesMu sync.Mutex
-	routes   []route
-	conns    atomic.Int64
-	active   atomic.Int32
-	closing  atomic.Bool
-	started  time.Time
+	// routesMu protects the traffic index while Close releases the routes.
+	routesMu    sync.Mutex
+	routes      []route
+	trafficByID map[string]*ruleTraffic
+	conns       atomic.Int64
+	active      atomic.Int32
+	closing     atomic.Bool
 }
 
 // webConfig is what a port's server serves and how. Two applies that
@@ -124,34 +119,22 @@ func (c webConfig) same(o webConfig) bool {
 		c.whitelist == o.whitelist && c.access == o.access && slices.Equal(c.routes, o.routes)
 }
 
-func (f *httpForwarder) key() ruleKey {
-	return ruleKey{proto: f.proto, listen: listenAddr(f.port)}
-}
-
 // stats reports the port's connection counts and one mapping's own: the
 // requests it served, the ones in flight, the bytes it moved, when its
 // latest request ended and its latest refusal. A port serves several rules,
 // so each rule's counters are its own; a rule whose route could not be built
 // moved none.
 func (f *httpForwarder) stats(mappingID string) ruleStats {
-	st := ruleStats{connections: f.conns.Load(), active: int(f.active.Load())}
 	f.routesMu.Lock()
 	defer f.routesMu.Unlock()
-	for i := range f.routes {
-		r := &f.routes[i]
-		if r.mapping.ID != mappingID {
-			continue
-		}
-		st.bytesIn = r.traffic.in.Load()
-		st.bytesOut = r.traffic.out.Load()
-		st.connections = r.traffic.conns.Load()
-		st.active = int(r.traffic.active.Load())
-		st.lastCloseAt = time.Unix(0, r.traffic.lastClose.Load())
-		st.lastErrAt = time.Unix(0, r.traffic.lastErrAt.Load())
-		st.lastErr = ptrValue(r.traffic.lastErr.Load())
-		break
+	if traffic := f.trafficByID[mappingID]; traffic != nil {
+		return traffic.stats(mappingID)
 	}
-	return st
+	activeCount, connections := connectionSnapshot(
+		func() int { return int(f.active.Load()) },
+		func() int64 { return f.conns.Load() },
+	)
+	return ruleStats{active: activeCount, connections: connections}
 }
 
 func (f *httpForwarder) Close() error {
@@ -170,6 +153,7 @@ func (f *httpForwarder) Close() error {
 		}
 	}
 	f.routes = nil
+	f.trafficByID = nil
 	f.routesMu.Unlock()
 	return err
 }
@@ -188,44 +172,6 @@ type route struct {
 	// close its idle connections: without that, sockets to the upstream
 	// linger for the transport's idle timeout after the rule is gone.
 	transport *http.Transport
-}
-
-// ruleTraffic is a rule's counters. They live as long as the port's server:
-// a rebuild starts them at zero, and an apply that keeps the server keeps
-// them counting — the same lifetime the forwarder's connection counters
-// have.
-type ruleTraffic struct {
-	// in counts request bodies: what clients sent through the rule.
-	in atomic.Int64
-	// out counts response bodies: what the rule sent back to them.
-	out atomic.Int64
-	// conns and active count the requests the rule served and the ones in
-	// flight now: a port serves several rules, so each one counts its own.
-	conns  atomic.Int64
-	active atomic.Int32
-	// lastClose, lastErrAt and lastErr say when the rule's latest request
-	// was answered and, when the upstream refused it, why — unix
-	// nanoseconds, zero until the first one.
-	lastClose atomic.Int64
-	lastErrAt atomic.Int64
-	lastErr   atomic.Pointer[string]
-	// poke wakes whoever watches the rule's counters, nil when nobody
-	// does. It is called from the request path and never blocks.
-	poke func()
-}
-
-// recordErr folds a refusal of the upstream into the rule's history: what
-// went wrong and when. The last error is all the UI keeps.
-func (r *ruleTraffic) recordErr(msg string) {
-	r.lastErr.Store(&msg)
-	r.lastErrAt.Store(time.Now().UnixNano())
-	r.wake()
-}
-
-func (r *ruleTraffic) wake() {
-	if r.poke != nil {
-		r.poke()
-	}
 }
 
 // countingTransport counts a rule's traffic where it flows: each read of a
@@ -311,17 +257,23 @@ func startHTTPForwarder(port int, proto model.Protocol, routes []route, spec Spe
 		ln = tls.NewListener(ln, cfg)
 	}
 
-	f := &httpForwarder{port: port, proto: proto, idle: spec.IdleTimeout, ln: ln, started: time.Now(), routes: routes,
+	f := &httpForwarder{routes: routes,
 		config: webConfigFor(proto, routes, spec, access)}
-	if f.idle == 0 {
-		f.idle = 5 * time.Minute
+	f.trafficByID = make(map[string]*ruleTraffic, len(routes))
+	// The first route owns the counters if a caller repeats an ID.
+	for i := len(routes) - 1; i >= 0; i-- {
+		f.trafficByID[routes[i].mapping.ID] = routes[i].traffic
+	}
+	idle := spec.IdleTimeout
+	if idle == 0 {
+		idle = 5 * time.Minute
 	}
 
-	handler := &router{routes: routes, whitelist: parseWhitelist(spec.WhitelistIPs), log: access, host: f}
+	handler := &router{routes: routes, whitelist: parseWhitelist(spec.WhitelistIPs), log: access, port: port}
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 15 * time.Second,
-		IdleTimeout:       f.idle,
+		IdleTimeout:       idle,
 		// No write timeout: a proxied download or a streamed response has
 		// no bounded length, and the idle timeout covers a dead peer.
 		ConnState: func(c net.Conn, state http.ConnState) {
@@ -437,57 +389,51 @@ type router struct {
 	routes    []route
 	whitelist []*net.IPNet
 	log       *accessLog
-	host      *httpForwarder
+	port      int
+}
+
+// routeFor selects the longest matching prefix, preserving order on ties.
+func (rt *router) routeFor(host, path string) *route {
+	// The special prefix "/" also matches the empty request path.
+	maxLen := max(1, len(path))
+	var best *route
+	for i := range rt.routes {
+		r := &rt.routes[i]
+		if hostMatches(r.serverNames, host) && pathMatches(r.path, path) {
+			if len(r.path) == maxLen {
+				return r
+			}
+			if best == nil || len(r.path) > len(best.path) {
+				best = r
+			}
+		}
+	}
+	if best != nil {
+		return best
+	}
+	// Unnamed routes matched every host above. Fall back in declaration order.
+	for i := range rt.routes {
+		if pathMatches(rt.routes[i].path, path) {
+			return &rt.routes[i]
+		}
+	}
+	return nil
 }
 
 func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !allowed(rt.whitelist, r.RemoteAddr) {
 		http.Error(w, "403 forbidden", http.StatusForbidden)
-		rt.log.write(rt.host.port, r, 403, 0)
+		rt.log.write(rt.port, r, 403, 0)
 		return
 	}
 
-	host := hostName(stripPort(r.Host))
-	best := -1
-	for i := range rt.routes {
-		rte := &rt.routes[i]
-		if !hostMatches(rte.serverNames, host) {
-			continue
-		}
-		if !pathMatches(rte.path, r.URL.Path) {
-			continue
-		}
-		// The longest path wins, as nginx's prefix locations do.
-		if best < 0 || len(rte.path) > len(rt.routes[best].path) {
-			best = i
-		}
-	}
-	if best < 0 {
-		// A host no rule names falls to the port's default server: the
-		// first rule with no server_name, or the first rule at all, as
-		// nginx's default server does.
-		for i := range rt.routes {
-			if len(rt.routes[i].serverNames) == 0 && pathMatches(rt.routes[i].path, r.URL.Path) {
-				best = i
-				break
-			}
-		}
-	}
-	if best < 0 {
-		for i := range rt.routes {
-			if pathMatches(rt.routes[i].path, r.URL.Path) {
-				best = i
-				break
-			}
-		}
-	}
-	if best < 0 {
+	rte := rt.routeFor(hostName(stripPort(r.Host)), r.URL.Path)
+	if rte == nil {
 		http.NotFound(w, r)
-		rt.log.write(rt.host.port, r, 404, 0)
+		rt.log.write(rt.port, r, 404, 0)
 		return
 	}
 
-	rte := &rt.routes[best]
 	rec := &statusRecorder{ResponseWriter: w, status: 200}
 	// A port serves several rules, so a rule counts its own requests: what
 	// it served and what it is serving now. A hijacked connection counts
@@ -501,7 +447,7 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rte.traffic.wake()
 	}()
 	rte.proxy.ServeHTTP(rec, r)
-	rt.log.write(rt.host.port, r, rec.status, rec.bytes)
+	rt.log.write(rt.port, r, rec.status, rec.bytes)
 }
 
 // hostMatches reports whether a route takes this host.

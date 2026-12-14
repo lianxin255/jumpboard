@@ -65,13 +65,6 @@ func (s *Store) ListWorkspaces() ([]model.Workspace, error) {
 	return out, rows.Err()
 }
 
-// CountWorkspaces says how many scenes exist.
-func (s *Store) CountWorkspaces() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM workspaces`).Scan(&n)
-	return n, err
-}
-
 // GetWorkspace returns one scene.
 func (s *Store) GetWorkspace(id string) (model.Workspace, error) {
 	var w model.Workspace
@@ -86,11 +79,7 @@ func (s *Store) GetWorkspace(id string) (model.Workspace, error) {
 // CleanWorkspaceName trims and caps a scene's name, the same limit a
 // group label obeys; "" says the name is not usable.
 func CleanWorkspaceName(name string) string {
-	name = strings.TrimSpace(name)
-	if r := []rune(name); len(r) > 50 {
-		return string(r[:50])
-	}
-	return name
+	return model.LimitRunes(strings.TrimSpace(name), 50, "")
 }
 
 // CreateWorkspace adds a scene.

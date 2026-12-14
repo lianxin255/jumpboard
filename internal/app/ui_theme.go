@@ -15,14 +15,12 @@ import (
 // SidebarW is the frosted rail's width. Page pads and gaps sit on the
 // 4/8 grid: 20 and 28 horizontally, 20 vertically, 14 between blocks.
 const (
-	RadiusWindow = float32(12)
 	RadiusModal  = float32(12)
 	RadiusFloat  = float32(10)
 	RadiusPanel  = float32(10)
 	RadiusButton = float32(7)
 	RadiusChip   = float32(5)
 	RadiusBadge  = float32(5)
-	RadiusTiny   = float32(2)
 	RadiusPill   = float32(11)
 
 	SidebarW = float32(208)
@@ -74,7 +72,6 @@ type Tokens struct {
 
 	// Backgrounds, from the window's own to the sunken ones.
 	Base     ui.Color
-	Topbar   ui.Color
 	Surface  ui.Color
 	Surface2 ui.Color
 	Surface3 ui.Color
@@ -109,7 +106,6 @@ type Tokens struct {
 	// Soft fills behind status words (healthy / warn / danger).
 	SuccessSoft ui.Color
 	WarningSoft ui.Color
-	DangerSoft  ui.Color
 	AmberText   ui.Color
 	AmberSoft   ui.Color
 	AmberLine   ui.Color
@@ -133,8 +129,8 @@ type Tokens struct {
 // the solid danger face keeps its own deep red so a white label reads.
 func Dark() Tokens {
 	return Tokens{
-		Dark: true,
-		Base: ui.Hex("#151918"), Topbar: ui.Hex("#1B201E"),
+		Dark:    true,
+		Base:    ui.Hex("#151918"),
 		Surface: ui.Hex("#222825"), Surface2: ui.Hex("#343E38"), Surface3: ui.Hex("#29312D"),
 		Sidebar: ui.Hex("#1B201E"), Canvas: ui.Hex("#151918"), Chip: ui.Hex("#29312D"),
 		FG: ui.Hex("#F2F4EF"), FG2: ui.Hex("#D0D7D0"), Muted: ui.Hex("#AAB6AD"), Meta: ui.Hex("#AAB6AD"),
@@ -143,7 +139,7 @@ func Dark() Tokens {
 		AccentSoft: ui.Hex("#2D3E57"), AccentLine: ui.Hex("#59769E"),
 		Success: ui.Hex("#8BD5A9"), SuccessSoft: ui.RGBA(139, 213, 169, 0.16),
 		Warning: ui.Hex("#E6C388"), WarningSoft: ui.RGBA(230, 195, 136, 0.16),
-		Danger: ui.Hex("#F5B1AA"), DangerSoft: ui.RGBA(245, 177, 170, 0.14),
+		Danger:    ui.Hex("#F5B1AA"),
 		AmberText: ui.Hex("#E6C388"), AmberSoft: ui.RGBA(230, 195, 136, 0.12), AmberLine: ui.RGBA(230, 195, 136, 0.36),
 		Shadow: ui.RGBA(0, 0, 0, 0.55), Step: ui.Hex("#FFFFFF"),
 		TCP: ui.Hex("#A7C2F7"), UDP: ui.Hex("#CEBCED"),
@@ -157,7 +153,7 @@ func Dark() Tokens {
 // inverts it. The selected nav carries the accent's tint, not the solid.
 func Light() Tokens {
 	return Tokens{
-		Base: ui.Hex("#F5F5F3"), Topbar: ui.Hex("#EEEEE8"),
+		Base:    ui.Hex("#F5F5F3"),
 		Surface: ui.Hex("#FFFFFF"), Surface2: ui.Hex("#ECEEEB"), Surface3: ui.Hex("#F7F7F5"),
 		Sidebar: ui.Hex("#EEEEE8"), Canvas: ui.Hex("#F5F5F3"), Chip: ui.Hex("#F7F7F5"),
 		FG: ui.Hex("#22272B"), FG2: ui.Hex("#525C63"), Muted: ui.Hex("#616C73"), Meta: ui.Hex("#616C73"),
@@ -166,13 +162,19 @@ func Light() Tokens {
 		AccentSoft: ui.Hex("#E8EEF9"), AccentLine: ui.Hex("#C7D6F0"),
 		Success: ui.Hex("#26734A"), SuccessSoft: ui.Hex("#EAF5EE"),
 		Warning: ui.Hex("#87520A"), WarningSoft: ui.Hex("#FAF2E4"),
-		Danger: ui.Hex("#A83531"), DangerSoft: ui.Hex("#FBEDEB"),
+		Danger:    ui.Hex("#A83531"),
 		AmberText: ui.Hex("#87520A"), AmberSoft: ui.Hex("#FAF2E4"), AmberLine: ui.Hex("#EEDCC0"),
 		Shadow: ui.RGBA(0, 0, 0, 0.45), Step: ui.Hex("#000000"),
 		TCP: ui.Hex("#315FBF"), UDP: ui.Hex("#7351A6"),
 		HTTP: ui.Hex("#207569"), HTTPS: ui.Hex("#87520A"),
 	}
 }
+
+// setThemeSource is mygo.Theme.SetSource, as a variable because the real
+// one hands the call to the running app's main loop, which no test has: a
+// test swaps in a recorder and reads what the window was asked for. Nothing
+// else reassigns it.
+var setThemeSource = mygo.Theme.SetSource
 
 // ApplyAppearance tells the toolkit which appearance the window's material
 // should follow. The sidebar draws nothing of its own where the window has
@@ -181,14 +183,20 @@ func Light() Tokens {
 // The widgets follow the tokens either way; without this, a light choice
 // on a dark desktop leaves the rail in the desktop's dark material.
 func ApplyAppearance(choice ThemeChoice) {
+	setThemeSource(appearanceSource(choice))
+}
+
+// appearanceSource is the toolkit's appearance for a choice: a forced one
+// as itself, anything else — the system choice, or a value nothing wrote —
+// following the desktop.
+func appearanceSource(choice ThemeChoice) mygo.ThemeSource {
 	switch choice {
 	case ThemeLight:
-		mygo.Theme.SetSource(mygo.ThemeLight)
+		return mygo.ThemeLight
 	case ThemeDark:
-		mygo.Theme.SetSource(mygo.ThemeDark)
-	default:
-		mygo.Theme.SetSource(mygo.ThemeSystem)
+		return mygo.ThemeDark
 	}
+	return mygo.ThemeSystem
 }
 
 // TokensFor picks the palette for the user's choice and the desktop's
