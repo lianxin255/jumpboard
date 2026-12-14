@@ -215,6 +215,8 @@ type streamCounters struct {
 	connections int64
 	bytesIn     int64
 	bytesOut    int64
+	// lastErr is the rule's latest upstream failure, empty until one.
+	lastErr string
 }
 
 // streamSnapshot reads every rule's counters from the table.
@@ -222,7 +224,7 @@ func streamSnapshot(t *rapid.T, e *Local, rules []streamRule) map[string]streamC
 	t.Helper()
 	out := map[string]streamCounters{}
 	for _, row := range e.Rules() {
-		out[row.MappingID] = streamCounters{connections: row.Connections, bytesIn: row.BytesIn, bytesOut: row.BytesOut}
+		out[row.MappingID] = streamCounters{connections: row.Connections, bytesIn: row.BytesIn, bytesOut: row.BytesOut, lastErr: row.LastErr}
 	}
 	for _, rule := range rules {
 		if _, ok := out[rule.id]; !ok {
@@ -258,12 +260,29 @@ func streamMinConns(rule streamRule) int {
 	return rule.sends
 }
 
+// streamMarkerUpstream writes marker to every client that reaches it, once
+// it has read the probe's line. auditMarkerUpstream answers without reading,
+// and that close is not graceful everywhere: a socket closed while the
+// client's bytes still sit unread in its receive buffer is reset by the
+// Windows stack rather than shut down, and a reset throws away the answer
+// that was queued behind those bytes at the forwarder — a served probe would
+// read an empty stream, once in so often. Reading first keeps the close
+// graceful on every platform.
+func streamMarkerUpstream(t *rapid.T, marker string) (host string, port int) {
+	t.Helper()
+	return auditUpstream(t, func(c net.Conn) {
+		_ = c.SetReadDeadline(time.Now().Add(streamOpenWait))
+		_, _ = io.ReadFull(c, make([]byte, len(streamTCPPayload)))
+		_, _ = io.WriteString(c, marker)
+	})
+}
+
 // streamProbeOnce sends one probe and reports whether the upstream's
 // answer came back.
 func streamProbeOnce(rule streamRule, open bool) (bool, error) {
 	switch rule.proto {
 	case model.TCP:
-		return streamProbeTCP(rule)
+		return streamProbeTCP(rule, open)
 	case model.UDP:
 		return streamProbeUDP(rule, open)
 	default:
@@ -273,23 +292,31 @@ func streamProbeOnce(rule streamRule, open bool) (bool, error) {
 
 // streamProbeTCP reports whether the upstream's marker comes back through
 // the forwarded port. A refused client is accepted and closed without a
-// byte, so its read ends at once.
-func streamProbeTCP(rule streamRule) (bool, error) {
+// byte, so its read ends at once. Under a list that admits loopback the same
+// end is a missing answer, so the error then says how far the probe got and
+// how long each stage took: a dial or a write that failed, or a read that
+// ended empty — at once, or only at the deadline.
+func streamProbeTCP(rule streamRule, open bool) (bool, error) {
+	start := time.Now()
 	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", itoa(rule.port)), 3*time.Second)
 	if err != nil {
 		return false, fmt.Errorf("dial: %w", err)
 	}
 	defer c.Close()
+	dial := time.Since(start)
 	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 	if _, err := io.WriteString(c, streamTCPPayload); err != nil {
 		return false, fmt.Errorf("write: %w", err)
 	}
+	readStart := time.Now()
 	got := make([]byte, 0, len(rule.marker))
 	chunk := make([]byte, 64)
+	var readErr error
 	for len(got) < len(rule.marker) {
 		n, err := c.Read(chunk)
 		got = append(got, chunk[:n]...)
 		if err != nil {
+			readErr = err
 			break
 		}
 	}
@@ -299,7 +326,11 @@ func streamProbeTCP(rule streamRule) (bool, error) {
 		}
 		return true, nil
 	}
-	return false, nil
+	if !open {
+		return false, nil
+	}
+	return false, fmt.Errorf("no answer: dial %v, write %v, read %v, then %w",
+		dial, readStart.Sub(start)-dial, time.Since(readStart), readErr)
 }
 
 // streamProbeUDP reports whether a datagram comes back through the
@@ -419,16 +450,25 @@ func streamWaitCounters(t *rapid.T, e *Local, rules []streamRule, before map[str
 func streamVerdict(t *rapid.T, e *Local, rules []streamRule, phase streamPhase) error {
 	before := streamSnapshot(t, e, rules)
 	answers, err := streamAskAll(rules, phase.mode != "closed")
-	if err != nil {
-		return err
-	}
 	if phase.mode == "closed" {
+		if err != nil {
+			return err
+		}
 		time.Sleep(streamSettle)
 		after := streamSnapshot(t, e, rules)
 		return streamRefusedVerdict(rules, phase, answers, before, after)
 	}
 	after := streamWaitCounters(t, e, rules, before)
-	return streamServedVerdict(rules, phase, answers, before, after)
+	// A short count is reported with the counters, which tell a refused
+	// probe (counted by nothing) from an answered one whose reply was lost
+	// (counted in full); what the probes themselves said is appended.
+	if verr := streamServedVerdict(rules, phase, answers, before, after); verr != nil {
+		if err != nil {
+			return fmt.Errorf("%w; the probes said: %v", verr, err)
+		}
+		return verr
+	}
+	return err
 }
 
 // streamRefusedVerdict holds the answers and the counters of a phase whose
@@ -455,8 +495,10 @@ func streamServedVerdict(rules []streamRule, phase streamPhase, answers []int, b
 		wantIn, wantOut := streamTraffic(rule)
 		was, got := before[rule.id], after[rule.id]
 		if answers[i] != rule.sends {
-			return fmt.Errorf("%s (%s, port %d): %d of %d probes were answered under the whitelist %q, which admits 127.0.0.1",
-				rule.id, rule.proto, rule.port, answers[i], rule.sends, phase.entries)
+			return fmt.Errorf("%s (%s, port %d): %d of %d probes were answered under the whitelist %q, which admits 127.0.0.1; the counters moved by %+d connections, %+d bytes in, %+d bytes out, where %d served probes move +%d, +%d, +%d; the rule's last error is %q",
+				rule.id, rule.proto, rule.port, answers[i], rule.sends, phase.entries,
+				got.connections-was.connections, got.bytesIn-was.bytesIn, got.bytesOut-was.bytesOut,
+				rule.sends, rule.sends, int64(rule.sends)*wantIn, int64(rule.sends)*wantOut, got.lastErr)
 		}
 		if got.connections < was.connections+int64(streamMinConns(rule)) || got.connections > was.connections+int64(rule.sends) {
 			return fmt.Errorf("%s (%s, port %d): connections went from %d to %d after %d served probes, want %d or %d more",
@@ -518,7 +560,7 @@ func TestPropTheWhitelistGatesTCPAndUDPLikeHTTP(t *testing.T) {
 		rules := make([]streamRule, 0, total+1)
 		for i := 0; i < tcpCount; i++ {
 			marker := "upstream-tcp-" + itoa(i)
-			host, port := auditMarkerUpstream(t, marker)
+			host, port := streamMarkerUpstream(t, marker)
 			rules = append(rules, streamRule{
 				id: "tcp" + itoa(i), proto: model.TCP, marker: marker,
 				sends:  rapid.IntRange(1, 3).Draw(t, "sends"+itoa(i)),
