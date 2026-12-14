@@ -22,16 +22,14 @@ import (
 
 // propSpec is a spec the preflight is asked about: one to three rules, TCP,
 // HTTP and HTTPS in any mix, on distinct free ports, with the upstreams they
-// need. control is one port more, for the platform probe, never a rule's;
-// taken is the rule whose port a test holds.
+// need. taken is the rule whose port a test holds.
 type propSpec struct {
-	spec    Spec
-	protos  []model.Protocol
-	ports   []int
-	taken   int
-	control int
-	tcpUp   int // the marker upstream, 0 without a stream rule
-	webUp   int // the HTTP upstream, 0 without a web rule
+	spec   Spec
+	protos []model.Protocol
+	ports  []int
+	taken  int
+	tcpUp  int // the marker upstream, 0 without a stream rule
+	webUp  int // the HTTP upstream, 0 without a web rule
 }
 
 // propDrawSpec draws one.
@@ -48,11 +46,7 @@ func propDrawSpec(t *rapid.T, certPath, keyPath string) propSpec {
 	// Which rule's port is taken, and so how much of the spec the preflight
 	// walked before it got there.
 	s.taken = rapid.IntRange(0, n-1).Draw(t, "taken")
-	// One port more than the rules need: the last is the control of the
-	// platform probe, and is never one of theirs.
-	all := propDistinctPorts(t, n+1)
-	s.control = all[n]
-	s.ports = all[:n]
+	s.ports = propDistinctPorts(t, n)
 
 	if stream {
 		s.tcpUp = propMarker(t, "T")
@@ -155,6 +149,9 @@ func propCheckRefusesAHeldPort(t *testing.T, host string) {
 		}
 		if !errors.As(aerr, &applied) || applied.Proto != strings.ToUpper(string(protos[taken])) {
 			t.Fatalf("another program holds %s: Apply must fail on that port as the %s rule: got %v", addr, protos[taken], aerr)
+		}
+		if strings.Count(aerr.Error(), "端口") != 1 {
+			t.Fatalf("another program holds %s: Apply's refusal should name the port once, got %q", addr, aerr.Error())
 		}
 
 		// The holder gone: the preflight passes, the rules run, and a client

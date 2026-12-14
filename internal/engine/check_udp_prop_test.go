@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +89,9 @@ func TestPropCheckRefusesAUDPPortHeldOnIPv4Wildcard(t *testing.T) {
 		}
 		if !errors.As(aerr, &applied) || applied.Proto != "UDP" {
 			t.Fatalf("another program holds %s: Apply must fail on that port as the UDP rule: got %v", addr, aerr)
+		}
+		if strings.Count(aerr.Error(), "端口") != 1 {
+			t.Fatalf("another program holds %s: Apply's refusal should name the port once, got %q", addr, aerr.Error())
 		}
 
 		// The holder gone: the preflight passes, the rules run, and a client

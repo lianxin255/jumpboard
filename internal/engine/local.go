@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -204,12 +205,12 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		if m.Protocol == model.UDP {
 			if err := probeUDPPort(m.ListenPort); err != nil {
 				closeAll(opened)
-				return res, &ErrBind{Port: m.ListenPort, Proto: strings.ToUpper(string(m.Protocol)), Err: err}
+				return res, probeErr(m.ListenPort, m.Protocol, err)
 			}
 		} else {
 			if err := probeTCPPort(m.ListenPort); err != nil {
 				closeAll(opened)
-				return res, &ErrBind{Port: m.ListenPort, Proto: strings.ToUpper(string(m.Protocol)), Err: err}
+				return res, probeErr(m.ListenPort, m.Protocol, err)
 			}
 		}
 		idle := idleFor(m, spec)
@@ -276,7 +277,7 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		// asks, for the same reason as the stream rules above.
 		if err := probeTCPPort(port); err != nil {
 			closeAll(opened)
-			return res, &ErrBind{Port: port, Proto: strings.ToUpper(string(proto)), Err: err}
+			return res, probeErr(port, proto, err)
 		}
 		f, err := startHTTPForwarder(port, proto, routes, spec, l.access, cfg)
 		if err != nil {
@@ -745,6 +746,14 @@ func (l *Local) webHeld(addr string) bool {
 	defer l.mu.Unlock()
 	_, ok := l.webKey(addr)
 	return ok
+}
+
+// probeErr names a probe refusal the way the rule that owns the port is
+// named. The probes answer in TCP/UDP; a web rule's refusal must say HTTP or
+// HTTPS, and the probe's own ErrBind unwraps to the bind failure it carries,
+// so the message does not print the port twice.
+func probeErr(port int, proto model.Protocol, err error) *ErrBind {
+	return &ErrBind{Port: port, Proto: strings.ToUpper(string(proto)), Err: errors.Unwrap(err)}
 }
 
 // probeTCPPort is the check's probe of a TCP port: the address Apply binds,
