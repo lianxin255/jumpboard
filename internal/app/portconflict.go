@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -85,34 +84,19 @@ func withToolExecuter(f toolExecuter) func() {
 	return func() { defaultToolExecuter = prev }
 }
 
-// portFree reports whether the port can be bound on all interfaces.
+// portFree reports whether the port can be bound on all interfaces. It asks
+// the engine's probe, so a holder on one address the wildcard bind stands
+// next to counts as taken, the way Check and Apply judge it.
 func portFree(port int) bool {
-	l, err := net.Listen("tcp", ":"+itoa(port))
-	if err != nil {
-		return false
-	}
-	l.Close()
-	return true
-}
-
-// portFreeUDP reports whether the UDP port can be bound on all interfaces.
-func portFreeUDP(port int) bool {
-	c, err := net.ListenPacket("udp", ":"+itoa(port))
-	if err != nil {
-		return false
-	}
-	c.Close()
-	return true
+	return engine.PortFree(port, false)
 }
 
 // bindable reports whether a protocol's listeners can take the port right
 // now. The engine binds TCP for the stream and web rules and UDP for the
-// UDP ones, so the probe binds the same one.
+// UDP ones, so the probe binds the same one — through the engine's, so the
+// suggestion never offers a port the engine would refuse.
 func bindable(proto model.Protocol, port int) bool {
-	if proto == model.UDP {
-		return portFreeUDP(port)
-	}
-	return portFree(port)
+	return engine.PortFree(port, proto == model.UDP)
 }
 
 // protoName is the protocol as lsof and netstat spell it.

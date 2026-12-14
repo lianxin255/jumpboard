@@ -17,21 +17,19 @@ import (
 // 另一个程序占着 127.0.0.1:端口 时，net.Listen("tcp", ":端口") 落在 IPv6 通配
 // 地址上照样成功：修前的 Check 只做这一个探测，于是放行、Apply 也成功，而本机
 // 发往 127.0.0.1 的连接全被那个程序接走。这里钉住：占位时预检拒绝并指名端口，
-// Apply 不受影响；没有占位、以及引擎已经在监听时，预检照旧放行。0.0.0.0:端口
+// 应用同样拒绝并指名端口；没有占位、以及引擎已经在监听时，预检照旧放行。0.0.0.0:端口
 // 的占法走同一段脚本，见 check_wildcard_prop_test.go。
 
 // propSpec is a spec the preflight is asked about: one to three rules, TCP,
 // HTTP and HTTPS in any mix, on distinct free ports, with the upstreams they
-// need. control is one port more, for the platform probe, never a rule's;
-// taken is the rule whose port a test holds.
+// need. taken is the rule whose port a test holds.
 type propSpec struct {
-	spec    Spec
-	protos  []model.Protocol
-	ports   []int
-	taken   int
-	control int
-	tcpUp   int // the marker upstream, 0 without a stream rule
-	webUp   int // the HTTP upstream, 0 without a web rule
+	spec   Spec
+	protos []model.Protocol
+	ports  []int
+	taken  int
+	tcpUp  int // the marker upstream, 0 without a stream rule
+	webUp  int // the HTTP upstream, 0 without a web rule
 }
 
 // propDrawSpec draws one.
@@ -48,11 +46,7 @@ func propDrawSpec(t *rapid.T, certPath, keyPath string) propSpec {
 	// Which rule's port is taken, and so how much of the spec the preflight
 	// walked before it got there.
 	s.taken = rapid.IntRange(0, n-1).Draw(t, "taken")
-	// One port more than the rules need: the last is the control of the
-	// platform probe, and is never one of theirs.
-	all := propDistinctPorts(t, n+1)
-	s.control = all[n]
-	s.ports = all[:n]
+	s.ports = propDistinctPorts(t, n)
 
 	if stream {
 		s.tcpUp = propMarker(t, "T")
@@ -68,34 +62,6 @@ func propDrawSpec(t *rapid.T, certPath, keyPath string) propSpec {
 		s.spec.Mappings = append(s.spec.Mappings, propProtoRule(itoa(i), proto, s.ports[i], up, certPath, keyPath))
 	}
 	return s
-}
-
-// propBindTCP and propBindUDP bind a port the way Apply binds it.
-func propBindTCP(addr string) (io.Closer, error) { return net.Listen("tcp", addr) }
-func propBindUDP(addr string) (io.Closer, error) { return net.ListenPacket("udp", addr) }
-
-// propWildcardSharesPort reports whether ":port" can be bound, the way Apply
-// binds it, while another program holds the same port elsewhere: the IPv4
-// loopback, or the IPv4 wildcard. macOS lets both stand. The property does not
-// assume which way a platform goes. ok is false when the machine refused a
-// bind on control, a port found free a moment ago, which says nothing about
-// the platform.
-//
-// The error code is not read on purpose: a machine that cannot bind control is
-// out of sockets and the round ends; one that can has shown the holder to be
-// the only difference between the two.
-func propWildcardSharesPort(port, control int, bind func(addr string) (io.Closer, error)) (shares, ok bool) {
-	ln, err := bind(":" + itoa(port))
-	if err == nil {
-		_ = ln.Close()
-		return true, true
-	}
-	c, err := bind(":" + itoa(control))
-	if err != nil {
-		return false, false
-	}
-	_ = c.Close()
-	return false, true
 }
 
 // propWebPortAnswers fetches a web rule's port the way a browser on this
@@ -121,23 +87,24 @@ func propWebPortAnswers(t *rapid.T, client *http.Client, m model.Mapping) (strin
 }
 
 // TestPropCheckRefusesAPortHeldOnLoopback: 127.0.0.1:端口 被别的程序占着时，
-// 预检必须拒绝；应用不受影响；没有占位、以及引擎已经应用之后，预检照旧放行。
+// 预检必须拒绝；应用同样拒绝并指名端口；没有占位、以及引擎已经应用之后，预检照旧放行。
 func TestPropCheckRefusesAPortHeldOnLoopback(t *testing.T) {
 	propCheckRefusesAHeldPort(t, "127.0.0.1")
 }
 
 // propCheckRefusesAHeldPort is that property for a port held on host: the IPv4
 // loopback in this file, the IPv4 wildcard in check_wildcard_prop_test.go.
-// Where the wildcard Apply binds stands next to the holder, Apply starts the
-// rules and the preflight alone refuses them; where it does not, Apply refuses
-// the same port.
+// Check and Apply ask the same question of the port, so where the wildcard
+// only one of them binds stands next to the holder, both refuse the same
+// port: a listener beside the holder would show the rule running while the
+// loopback traffic goes to the other program.
 func propCheckRefusesAHeldPort(t *testing.T, host string) {
 	certPath, keyPath := testCert(t)
 
 	rapid.Check(t, func(t *rapid.T) {
 		s := propDrawSpec(t, certPath, keyPath)
 		spec, protos, ports := s.spec, s.protos, s.ports
-		taken, control := s.taken, s.control
+		taken := s.taken
 
 		e := NewLocal()
 		t.Cleanup(func() { _ = e.Stop() })
@@ -173,45 +140,25 @@ func propCheckRefusesAHeldPort(t *testing.T, host string) {
 				addr, bindErr.Proto, bindErr.Port, ports[taken], cerr)
 		}
 
-		shares, ok := propWildcardSharesPort(ports[taken], control, propBindTCP)
-		if !ok {
-			return // the machine refused a wildcard bind on a free port too
-		}
-
-		// The refusal is the preflight tightened, not Apply unable to bind.
+		// Apply asks the same question before it binds, so it refuses the
+		// same port, named the way its rule does: TCP, HTTP or HTTPS.
 		_, aerr := e.Apply(spec)
 		var applied *ErrBind
 		if errors.As(aerr, &applied) && applied.Port != ports[taken] {
 			return // another port slipped away between the probe and the bind
 		}
-		if shares && aerr != nil {
-			t.Fatalf("the wildcard bind stands next to the holder of %s on this platform: Apply starts the rules there, "+
-				"it is the preflight alone that refuses them (%v)", addr, aerr)
+		if !errors.As(aerr, &applied) || applied.Proto != strings.ToUpper(string(protos[taken])) {
+			t.Fatalf("another program holds %s: Apply must fail on that port as the %s rule: got %v", addr, protos[taken], aerr)
 		}
-		if !shares {
-			// Apply names the port the way its rule does: TCP, HTTP or HTTPS.
-			if !errors.As(aerr, &applied) || applied.Proto != strings.ToUpper(string(protos[taken])) {
-				t.Fatalf("the wildcard bind cannot stand next to the holder of %s on this platform, "+
-					"so Apply must fail on that port as the %s rule: got %v", addr, protos[taken], aerr)
-			}
-		}
-		if shares {
-			// The engine is on the wildcard of the taken port and the holder
-			// is still there: a probe that ran on a port the engine itself
-			// holds would refuse it here.
-			if err := e.Check(spec); err != nil {
-				t.Fatalf("the engine listens on :%d and another program holds %s; checking the applied spec again must pass: %v",
-					ports[taken], addr, err)
-			}
+		if strings.Count(aerr.Error(), "端口") != 1 {
+			t.Fatalf("another program holds %s: Apply's refusal should name the port once, got %q", addr, aerr.Error())
 		}
 
 		// The holder gone: the preflight passes, the rules run, and a client
 		// on 127.0.0.1 reaches the engine through every port.
 		_ = hold.Close()
-		if !shares {
-			if _, err := e.Apply(spec); err != nil {
-				return // the port slipped away between the probe and the bind
-			}
+		if _, err := e.Apply(spec); err != nil {
+			return // the port slipped away between the probe and the bind
 		}
 		if err := e.Check(spec); err != nil {
 			t.Fatalf("the engine runs this spec, so checking it again must pass: %v", err)

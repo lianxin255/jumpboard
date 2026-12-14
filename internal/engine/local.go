@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -196,6 +197,22 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 		if _, _, ok := l.streamOn(key.listen, m.Protocol); ok {
 			continue
 		}
+		// A new listener asks the same question the preflight asks: the
+		// bind below succeeds beside a holder on the IPv4 wildcard or the
+		// loopback wherever the platform lets them stand together, and the
+		// rule would report listening while the traffic goes to the other
+		// program. Refusing here keeps Check and Apply one judgement.
+		if m.Protocol == model.UDP {
+			if err := probeUDPPort(m.ListenPort); err != nil {
+				closeAll(opened)
+				return res, probeErr(m.ListenPort, m.Protocol, err)
+			}
+		} else {
+			if err := probeTCPPort(m.ListenPort); err != nil {
+				closeAll(opened)
+				return res, probeErr(m.ListenPort, m.Protocol, err)
+			}
+		}
 		idle := idleFor(m, spec)
 		// The watcher callback is handed to the constructor, so the serving
 		// goroutine it starts already has one: a rule whose first connection
@@ -255,6 +272,12 @@ func (l *Local) Apply(spec Spec) (Result, error) {
 			plan.heldKey = heldKey
 			held = append(held, plan)
 			continue
+		}
+		// A port nothing serves yet asks the same question the preflight
+		// asks, for the same reason as the stream rules above.
+		if err := probeTCPPort(port); err != nil {
+			closeAll(opened)
+			return res, probeErr(port, proto, err)
 		}
 		f, err := startHTTPForwarder(port, proto, routes, spec, l.access, cfg)
 		if err != nil {
@@ -725,6 +748,14 @@ func (l *Local) webHeld(addr string) bool {
 	return ok
 }
 
+// probeErr names a probe refusal the way the rule that owns the port is
+// named. The probes answer in TCP/UDP; a web rule's refusal must say HTTP or
+// HTTPS, and the probe's own ErrBind unwraps to the bind failure it carries,
+// so the message does not print the port twice.
+func probeErr(port int, proto model.Protocol, err error) *ErrBind {
+	return &ErrBind{Port: port, Proto: strings.ToUpper(string(proto)), Err: errors.Unwrap(err)}
+}
+
 // probeTCPPort is the check's probe of a TCP port: the address Apply binds,
 // then the IPv4 loopback address, then the IPv4 wildcard. Where the first is
 // the IPv6 wildcard and shares its port with IPv4 (macOS by default), it
@@ -751,8 +782,10 @@ func probeTCPPort(port int) error {
 }
 
 // probeUDPPort is the same for a UDP port: the address Apply binds, then the
-// IPv4 loopback address, which a program on the IPv4 wildcard keeps from
-// binding while the wildcard itself still binds.
+// IPv4 loopback address, then the IPv4 wildcard. The third bind is the only
+// one that sees a program holding the IPv4 wildcard on Windows, where the
+// first two bind fine next to it while the IPv4 traffic goes to that program;
+// on macOS the second already refuses it.
 func probeUDPPort(port int) error {
 	bind := func(network, addr string) error {
 		pc, err := net.ListenPacket(network, addr)
@@ -765,7 +798,22 @@ func probeUDPPort(port int) error {
 	if err := bind("udp", listenAddr(port)); err != nil {
 		return err
 	}
-	return bind("udp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err := bind("udp4", fmt.Sprintf("127.0.0.1:%d", port)); err != nil {
+		return err
+	}
+	return bind("udp4", listenAddr(port))
+}
+
+// PortFree reports whether a port is free for the engine to bind, asked the
+// way Check and Apply ask it: the three binds of probeTCPPort or
+// probeUDPPort. The app's port suggestions and form check ask the same
+// question, so they share this one instead of a single bind that a holder
+// on the IPv4 wildcard passes unnoticed.
+func PortFree(port int, udp bool) bool {
+	if udp {
+		return probeUDPPort(port) == nil
+	}
+	return probeTCPPort(port) == nil
 }
 
 // RuleState reports whether the rule of a mapping is listening, and why
