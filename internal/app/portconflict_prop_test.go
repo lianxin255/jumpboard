@@ -48,9 +48,13 @@ func propNoTool(t *rapid.T) {
 }
 
 // propHold binds the port the way the engine would and hands back the
-// release. ok is false when this machine will not give the test the port,
-// in which case the draw is not one the test can decide.
+// release. ok is false when this machine will not give the test the port —
+// taken, or held on one address the wildcard bind stands next to — in which
+// case the draw is not one the test can decide.
 func propHold(proto model.Protocol, port int) (release func(), ok bool) {
+	if !engine.PortFree(port, proto == model.UDP) {
+		return nil, false
+	}
 	addr := ":" + strconv.Itoa(port)
 	if proto == model.UDP {
 		c, err := net.ListenPacket("udp", addr)

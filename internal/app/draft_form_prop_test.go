@@ -1,19 +1,20 @@
 package app
 
 import (
-	"net"
 	"testing"
 
 	"pgregory.net/rapid"
 
+	"github.com/lianxin255/jumpboard/internal/engine"
 	"github.com/lianxin255/jumpboard/internal/model"
 )
 
 // propFreePort returns a port nothing is listening on, so a saved rule
 // passes the conflict probe rather than tripping over the machine. It
 // draws from below the ephemeral range, which the kernel does not hand out
-// to other processes behind the test's back, and still probes the
-// wildcard address bindable probes before returning it.
+// to other processes behind the test's back, and still asks the engine's
+// probe: a port held on one address only (127.0.0.1) passes a wildcard
+// bind and the save is refused all the same.
 func propFreePort(t *rapid.T, label string, avoid ...int) int {
 	for i := 0; i < 50; i++ {
 		port := rapid.IntRange(1024, 32000).Draw(t, label+"Port")
@@ -26,11 +27,9 @@ func propFreePort(t *rapid.T, label string, avoid ...int) int {
 		if clash {
 			continue
 		}
-		l, err := net.Listen("tcp", ":"+itoa(port))
-		if err != nil {
+		if !engine.PortFree(port, false) {
 			continue
 		}
-		_ = l.Close()
 		return port
 	}
 	t.Fatalf("could not find a free %s port", label)
